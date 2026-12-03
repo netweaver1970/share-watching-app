@@ -21,6 +21,11 @@ affiliate link:**
 
 - Requirements trace: `docs/requirements-traceability.md`. Decisions: `docs/decisions/`.
 
+## Native macOS app
+
+[`macos/`](macos/README.md) holds a native SwiftUI version for macOS 14+ with a pluggable data
+provider (EODHD, demo, any REST/JSON API configured without code, your own program, or Swift).
+
 ## Features
 
 - **EODHD interface**: REST client behind a request planner (daily budget from `/user`, 900 req/min

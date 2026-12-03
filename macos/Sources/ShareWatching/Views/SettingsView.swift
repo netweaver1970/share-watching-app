@@ -1,0 +1,374 @@
+// SPDX-License-Identifier: Apache-2.0
+import AppKit
+import ShareWatchingCore
+import SwiftUI
+import UniformTypeIdentifiers
+
+struct SettingsView: View {
+    var body: some View {
+        TabView {
+            ProvidersSettings().tabItem { Label("Data Providers", systemImage: "antenna.radiowaves.left.and.right") }
+            GeneralSettings().tabItem { Label("General", systemImage: "gearshape") }
+        }
+    }
+}
+
+struct GeneralSettings: View {
+    @Environment(AppModel.self) private var model
+    @State private var cleared = false
+
+    var body: some View {
+        @Bindable var model = model
+        Form {
+            Stepper("Refresh quotes every \(model.data.refreshSeconds) s", value: $model.data.refreshSeconds, in: 2...3600, step: 5)
+            Text("Each provider is also held to its own minimum poll interval.").font(.caption).foregroundStyle(.secondary)
+            Picker("Portfolio cost method", selection: $model.data.costMethod) {
+                ForEach(CostMethod.allCases) { Text($0.rawValue).tag($0) }
+            }
+            HStack {
+                Button("Clear bar cache") { Task { await model.cache.clear(); cleared = true } }
+                if cleared { Text("Cleared").foregroundStyle(.secondary) }
+            }
+        }
+        .formStyle(.grouped)
+        .onChange(of: model.data.refreshSeconds) { model.startRefreshing() }
+    }
+}
+
+struct ProvidersSettings: View {
+    @Environment(AppModel.self) private var model
+    @State private var selected: String?
+
+    var body: some View {
+        HSplitView {
+            VStack(spacing: 0) {
+                List(selection: $selected) {
+                    ForEach(model.data.providers) { c in
+                        HStack {
+                            Text(c.name)
+                            Spacer()
+                            if c.id == model.data.activeProviderID {
+                                Image(systemName: "star.fill").foregroundStyle(.yellow).help("Default for new symbols")
+                            }
+                        }
+                        .tag(c.id)
+                    }
+                }
+                HStack {
+                    Menu {
+                        ForEach(ProviderRegistry.shared.allKinds, id: \.id) { k in
+                            Button(k.name) { add(ProviderConfiguration(kind: k.id, name: k.name, http: k.id == ProviderRegistry.customHTTP ? CustomHTTPProfile() : nil,
+                                                                       command: k.id == ProviderRegistry.command ? CommandProfile() : nil)) }
+                        }
+                        Divider()
+                        Menu("From template") {
+                            ForEach(ProviderTemplates.all, id: \.config.id) { t in
+                                Button(t.config.name) { var c = t.config; c.id = UUID().uuidString; add(c) }
+                            }
+                        }
+                        Button("Import profile…") { importProfile() }
+                    } label: { Image(systemName: "plus") }
+                        .menuStyle(.borderlessButton).fixedSize()
+                    Button {
+                        if let s = selected { model.removeProvider(s); selected = nil }
+                    } label: { Image(systemName: "minus") }
+                        .buttonStyle(.borderless)
+                        .disabled(selected == nil || selected == "demo")
+                    Spacer()
+                }
+                .padding(6)
+            }
+            .frame(minWidth: 220, maxWidth: 280)
+
+            Group {
+                if let s = selected, let c = model.config(s) {
+                    ProviderEditor(config: c).id(c.id)
+                } else {
+                    ContentUnavailableView("Choose a provider", systemImage: "antenna.radiowaves.left.and.right",
+                                           description: Text("Add your own with +: a Custom HTTP / JSON API, your own program, or a template."))
+                }
+            }
+            .frame(minWidth: 520, maxWidth: .infinity, maxHeight: .infinity)
+        }
+        .onAppear { selected = selected ?? model.data.activeProviderID }
+    }
+
+    func add(_ c: ProviderConfiguration) {
+        model.updateProvider(c)
+        selected = c.id
+    }
+
+    func importProfile() {
+        let panel = NSOpenPanel()
+        panel.allowedContentTypes = [.json]
+        guard panel.runModal() == .OK, let url = panel.url,
+              let data = try? Data(contentsOf: url),
+              var c = try? JSONDecoder.app.decode(ProviderConfiguration.self, from: data) else { return }
+        c.id = UUID().uuidString
+        add(c)
+    }
+}
+
+struct ProviderEditor: View {
+    @Environment(AppModel.self) private var model
+    @State var config: ProviderConfiguration
+    @State private var secretDrafts: [String: String] = [:]
+    @State private var testResult: (ok: Bool, text: String)?
+    @State private var testing = false
+
+    var kind: ProviderKind? { ProviderRegistry.shared.kind(config.kind) }
+
+    var body: some View {
+        Form {
+            Section {
+                TextField("Name", text: $config.name)
+                LabeledContent("Kind", value: kind?.name ?? config.kind)
+                if let s = kind?.summary, !s.isEmpty { Text(s).font(.caption).foregroundStyle(.secondary) }
+                HStack {
+                    Button(config.id == model.data.activeProviderID ? "Default provider" : "Make default") {
+                        model.data.activeProviderID = config.id
+                    }
+                    .disabled(config.id == model.data.activeProviderID)
+                    Button(testing ? "Testing…" : "Test connection") { Task { await test() } }.disabled(testing)
+                    Button("Export profile…") { export() }
+                }
+                if let r = testResult {
+                    Label(r.text, systemImage: r.ok ? "checkmark.circle" : "xmark.octagon")
+                        .foregroundStyle(r.ok ? .green : .red).textSelection(.enabled)
+                }
+            }
+
+            let fields = ProviderRegistry.shared.fields(for: config)
+            if !fields.isEmpty {
+                Section("Settings") {
+                    ForEach(fields) { f in
+                        if f.secret {
+                            HStack {
+                                SecureField(f.label, text: Binding(get: { secretDrafts[f.key] ?? "" }, set: { secretDrafts[f.key] = $0 }),
+                                            prompt: Text(model.hasSecret(field: f.key, provider: config.id) ? "•••••• saved in Keychain" : f.placeholder))
+                                Button("Save") {
+                                    model.setSecret(secretDrafts[f.key] ?? "", field: f.key, provider: config.id)
+                                    secretDrafts[f.key] = nil
+                                }
+                                .disabled((secretDrafts[f.key] ?? "").isEmpty)
+                                if model.hasSecret(field: f.key, provider: config.id) {
+                                    Button("Remove") { model.setSecret("", field: f.key, provider: config.id) }
+                                }
+                            }
+                        } else {
+                            TextField(f.label, text: Binding(get: { config.values[f.key] ?? "" }, set: { config.values[f.key] = $0 }),
+                                      prompt: Text(f.placeholder))
+                        }
+                    }
+                }
+            }
+
+            if config.http != nil { CustomHTTPEditor(profile: Binding($config.http)!, extraFields: $config.extraFields) }
+            if config.command != nil { CommandEditor(profile: Binding($config.command)!) }
+        }
+        .formStyle(.grouped)
+        .onChange(of: config) { model.updateProvider(config) }
+    }
+
+    func test() async {
+        testing = true
+        defer { testing = false }
+        model.updateProvider(config)
+        do {
+            let p = try model.provider(config.id)
+            testResult = (true, try await p.testConnection())
+        } catch {
+            testResult = (false, error.localizedDescription)
+        }
+    }
+
+    func export() {
+        let panel = NSSavePanel()
+        panel.allowedContentTypes = [.json]
+        panel.nameFieldStringValue = config.name.replacingOccurrences(of: "/", with: "-") + ".json"
+        guard panel.runModal() == .OK, let url = panel.url else { return }
+        // Secrets are in the Keychain, never in the profile.
+        try? JSONEncoder.app.encode(config).write(to: url)
+    }
+}
+
+struct CustomHTTPEditor: View {
+    @Binding var profile: CustomHTTPProfile
+    @Binding var extraFields: [ProviderField]
+    @State private var newHeader = ""
+
+    var body: some View {
+        Section {
+            TextField("Base URL", text: $profile.baseURL)
+            KeyValueEditor(title: "Headers", values: $profile.headers, keyPrompt: "Authorization", valuePrompt: "Bearer {apiKey}")
+            Text("Placeholders: {symbol} {symbols} {query} {interval} {from} {to} {apiKey} and any extra field below.")
+                .font(.caption).foregroundStyle(.secondary)
+        } header: { Text("HTTP") }
+
+        Section("Bars") {
+            TextField("URL template", text: $profile.barsURLTemplate)
+            Picker("{from} / {to} format", selection: $profile.rangeFormat) {
+                ForEach(TimeFormat.allCases.filter { $0 != .auto }) { Text($0.rawValue).tag($0) }
+            }
+            IntervalNamesEditor(names: $profile.intervalNames)
+            Picker("Response layout", selection: $profile.bars.layout) {
+                ForEach(CustomHTTPProfile.Layout.allCases) { Text($0.rawValue).tag($0) }
+            }
+            TextField("Path to the bars", text: $profile.bars.listPath, prompt: Text("$ = the whole response, e.g. data.values"))
+            HStack {
+                if profile.bars.layout != .keyedByTime { TextField("Time", text: $profile.bars.time) }
+                TextField("Open", text: $profile.bars.open)
+                TextField("High", text: $profile.bars.high)
+                TextField("Low", text: $profile.bars.low)
+                TextField("Close", text: $profile.bars.close)
+                TextField("Volume", text: $profile.bars.volume)
+            }
+            Picker("Time format", selection: $profile.bars.timeFormat) {
+                ForEach(TimeFormat.allCases) { Text($0.rawValue).tag($0) }
+            }
+            TextField("Test symbol", text: $profile.testSymbol)
+        }
+
+        Section("Quotes (optional — without, the last daily bars are used)") {
+            TextField("URL template", text: $profile.quotes.urlTemplate, prompt: Text("/quote?symbol={symbol}  or  /quotes?symbols={symbols}"))
+            TextField("Path to the quote(s)", text: $profile.quotes.listPath)
+            HStack {
+                TextField("Symbol", text: $profile.quotes.symbol)
+                TextField("Price", text: $profile.quotes.price)
+                TextField("Previous close", text: $profile.quotes.previousClose)
+                TextField("Time", text: $profile.quotes.time)
+            }
+            Picker("Time format", selection: $profile.quotes.timeFormat) {
+                ForEach(TimeFormat.allCases) { Text($0.rawValue).tag($0) }
+            }
+            Stepper("Poll at most every \(profile.minPollSeconds) s", value: $profile.minPollSeconds, in: 1...3600)
+        }
+
+        Section("Search (optional)") {
+            TextField("URL template", text: $profile.search.urlTemplate, prompt: Text("/search?q={query}"))
+            TextField("Path to the results", text: $profile.search.listPath)
+            HStack {
+                TextField("Symbol", text: $profile.search.symbol)
+                TextField("Name", text: $profile.search.name)
+                TextField("Exchange", text: $profile.search.exchange)
+                TextField("Currency", text: $profile.search.currency)
+                TextField("Type", text: $profile.search.type)
+            }
+        }
+
+        ExtraFieldsEditor(fields: $extraFields)
+    }
+}
+
+struct CommandEditor: View {
+    @Binding var profile: CommandProfile
+
+    var body: some View {
+        Section {
+            HStack {
+                TextField("Executable", text: $profile.executable)
+                Button("Choose…") {
+                    let panel = NSOpenPanel()
+                    if panel.runModal() == .OK, let url = panel.url { profile.executable = url.path }
+                }
+            }
+            TextField("Fixed arguments (one per line)", text: Binding(get: { profile.arguments.joined(separator: "\n") },
+                                                                      set: { profile.arguments = $0.split(separator: "\n").map(String.init) }),
+                      axis: .vertical)
+                .lineLimit(1...4)
+            Text("e.g. executable /usr/bin/python3 with argument ~/my_provider.py. The program is called with "
+                 + "`search <query>`, `bars <symbol> <interval> <from> <to>` or `quotes <symbols…>` and prints JSON. "
+                 + "Settings arrive as SWA_<FIELD> environment variables. See Examples/command-provider.py.")
+                .font(.caption).foregroundStyle(.secondary)
+        } header: { Text("Program") }
+
+        Section("Capabilities") {
+            HStack {
+                ForEach(BarInterval.allCases) { iv in
+                    Toggle(iv.rawValue, isOn: Binding(get: { profile.intervals.contains(iv) },
+                                                      set: { if $0 { profile.intervals.insert(iv) } else { profile.intervals.remove(iv) } }))
+                        .toggleStyle(.checkbox)
+                }
+            }
+            Toggle("Supports search", isOn: $profile.supportsSearch)
+            Stepper("Poll at most every \(profile.minPollSeconds) s", value: $profile.minPollSeconds, in: 1...3600)
+            Stepper("Timeout \(Int(profile.timeoutSeconds)) s", value: $profile.timeoutSeconds, in: 5...300, step: 5)
+        }
+    }
+}
+
+struct IntervalNamesEditor: View {
+    @Binding var names: [BarInterval: String]
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Text("Intervals the API serves, and its name for each ({interval}); leave empty if not served")
+                .font(.caption).foregroundStyle(.secondary)
+            Grid(alignment: .leading) {
+                GridRow {
+                    ForEach(BarInterval.allCases) { Text($0.rawValue).font(.caption.bold()) }
+                }
+                GridRow {
+                    ForEach(BarInterval.allCases) { iv in
+                        TextField("", text: Binding(get: { names[iv] ?? "" }, set: { names[iv] = $0.isEmpty ? nil : $0 }))
+                            .frame(minWidth: 44)
+                    }
+                }
+            }
+        }
+    }
+}
+
+struct KeyValueEditor: View {
+    let title: String
+    @Binding var values: [String: String]
+    var keyPrompt = "", valuePrompt = ""
+    @State private var newKey = ""
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Text(title).font(.caption).foregroundStyle(.secondary)
+            ForEach(values.keys.sorted(), id: \.self) { k in
+                HStack {
+                    Text(k).frame(width: 140, alignment: .leading)
+                    TextField("", text: Binding(get: { values[k] ?? "" }, set: { values[k] = $0 }))
+                    Button { values[k] = nil } label: { Image(systemName: "minus.circle") }.buttonStyle(.borderless)
+                }
+            }
+            HStack {
+                TextField("Header name", text: $newKey, prompt: Text(keyPrompt)).frame(width: 140)
+                Button("Add header") { values[newKey] = valuePrompt; newKey = "" }.disabled(newKey.isEmpty)
+            }
+        }
+    }
+}
+
+struct ExtraFieldsEditor: View {
+    @Binding var fields: [ProviderField]
+    @State private var key = ""
+    @State private var secret = false
+
+    var body: some View {
+        Section("Extra fields") {
+            Text("Add your own settings, used as {key} in URLs and headers. Secret ones go to the Keychain.")
+                .font(.caption).foregroundStyle(.secondary)
+            ForEach(fields) { f in
+                HStack {
+                    Text("{\(f.key)}").monospaced()
+                    if f.secret { Image(systemName: "lock") }
+                    Spacer()
+                    Button { fields.removeAll { $0.key == f.key } } label: { Image(systemName: "minus.circle") }.buttonStyle(.borderless)
+                }
+            }
+            HStack {
+                TextField("Key", text: $key)
+                Toggle("Secret", isOn: $secret).toggleStyle(.checkbox)
+                Button("Add") {
+                    fields.append(ProviderField(key: key, label: key, secret: secret, optional: true))
+                    key = ""
+                }
+                .disabled(key.isEmpty || key == "apiKey" || fields.contains { $0.key == key })
+            }
+        }
+    }
+}
