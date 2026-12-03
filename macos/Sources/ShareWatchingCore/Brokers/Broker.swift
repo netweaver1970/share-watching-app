@@ -407,6 +407,8 @@ public struct BrokerKind: Sendable {
     public var internalSecrets: [String]
     /// Ready-made configurations (Me.direct for the ticket kind).
     public var presets: [BrokerConfiguration]
+    /// Offered only through its presets (Saxo: SIM or live), not as a blank configuration.
+    public var presetsOnly: Bool
     public var make: @Sendable (BrokerConfiguration, ProviderSettings, BrokerContext) throws -> any Broker
 
     public struct Choice: Hashable, Sendable {
@@ -416,7 +418,7 @@ public struct BrokerKind: Sendable {
     }
 
     public init(id: String, name: String, summary: String = "", fields: [ProviderField], choices: [String: [Choice]] = [:],
-                internalSecrets: [String] = [], presets: [BrokerConfiguration] = [],
+                internalSecrets: [String] = [], presets: [BrokerConfiguration] = [], presetsOnly: Bool = false,
                 make: @escaping @Sendable (BrokerConfiguration, ProviderSettings, BrokerContext) throws -> any Broker) {
         self.id = id
         self.name = name
@@ -425,6 +427,7 @@ public struct BrokerKind: Sendable {
         self.choices = choices
         self.internalSecrets = internalSecrets
         self.presets = presets
+        self.presetsOnly = presetsOnly
         self.make = make
     }
 }

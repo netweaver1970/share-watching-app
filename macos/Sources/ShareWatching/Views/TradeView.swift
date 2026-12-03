@@ -18,6 +18,9 @@ struct TradeView: View {
     @State private var limit: Double = 0
     @State private var duration: OrderDuration = .day
     @State private var isin = ""
+    /// The ISIN the app filled in, and where it came from (shown while the field still holds it).
+    @State private var isinFound: (isin: String, note: String)?
+    @State private var findingISIN = false
     @State private var accounts: [BrokerAccount] = []
     @State private var accountID: String?
     @State private var matches: [BrokerInstrument] = []
@@ -61,6 +64,7 @@ struct TradeView: View {
         .onChange(of: model.tradeIntent) { start() }
         .task(id: brokerID) { await loadAccounts() }
         .task(id: "\(brokerID ?? "")|\(instrument?.id ?? "")|\(isin)") { await lookUp() }
+        .task(id: "\(brokerID ?? "")|\(instrument?.id ?? "")") { await fillISIN() }
         .onChange(of: instrument) {
             isin = instrument.flatMap { model.data.costInfo(for: $0).isin } ?? ""
             check = nil
@@ -97,6 +101,7 @@ struct TradeView: View {
             HStack {
                 Button("Add Practice Broker") { brokerID = model.addBroker(kind: BrokerRegistry.practice) }
                     .buttonStyle(.borderedProminent)
+                Button("Add Saxo Bank SIM") { brokerID = model.addBroker(kind: BrokerRegistry.saxo, preset: SaxoBroker.sim) }
                 Button("Add Me.direct") { brokerID = model.addBroker(kind: BrokerRegistry.ticket, preset: TicketBroker.medirect) }
                 Button("Brokers…") { openBrokerSettings() }
             }
@@ -154,6 +159,15 @@ struct TradeView: View {
                             .onSubmit(saveISIN)
                         if let i = instrument, model.data.costInfo(for: i).isin != nil, isin != model.data.costInfo(for: i).isin {
                             Button("Save") { saveISIN() }.controlSize(.small)
+                        }
+                        if findingISIN {
+                            ProgressView().controlSize(.small)
+                            Text("Looking up the ISIN…").font(.caption).foregroundStyle(.secondary)
+                        } else if let f = isinFound, f.isin == isin {
+                            Text(f.note).font(.caption).foregroundStyle(.secondary)
+                        } else if isin.isEmpty, instrument != nil, caps?.needsISIN == true {
+                            Text("Not found by your data provider: enter it (the fund's or broker's page shows it).")
+                                .font(.caption).foregroundStyle(.secondary)
                         }
                     }
                 }
@@ -271,7 +285,7 @@ struct TradeView: View {
             let cost = model.estimate(i, side: side, quantity: quantity, price: p, broker: c)
             fees = cost.total - cost.spread
         }
-        let trimmed = isin.trimmingCharacters(in: .whitespaces).uppercased()
+        let trimmed = isin.filter { !$0.isWhitespace }.uppercased()
         return OrderRequest(instrument: i, brokerInstrument: m, side: side, quantity: quantity, type: type,
                             limitPrice: type == .limit ? limit : nil, duration: duration, accountID: accountID,
                             isin: trimmed.isEmpty ? nil : trimmed, estimatedFees: fees)
@@ -326,9 +340,27 @@ struct TradeView: View {
         if let i = instrument, isin.isEmpty { isin = model.data.costInfo(for: i).isin ?? "" }
     }
 
+    /// Fills in the instrument's ISIN when the field is empty: from its name or the data provider.
+    func fillISIN() async {
+        isinFound = nil
+        // Only for a broker that finds instruments by ISIN: others search by symbol, and the
+        // lookup costs a provider request.
+        guard let i = instrument, isin.isEmpty, caps?.needsISIN == true else { return }
+        findingISIN = true
+        defer { findingISIN = false }
+        let r = await model.findISIN(i)
+        guard !Task.isCancelled, instrument?.id == i.id, isin.isEmpty, let r else { return }
+        isin = r.isin
+        switch r.source {
+        case .saved: isinFound = nil
+        case .name: isinFound = (r.isin, "From the instrument's name.")
+        case .provider(let name): isinFound = (r.isin, "Found by \(name): check it on the broker's order screen.")
+        }
+    }
+
     func saveISIN() {
         guard let i = instrument else { return }
-        let v = isin.trimmingCharacters(in: .whitespaces).uppercased()
+        let v = isin.filter { !$0.isWhitespace }.uppercased()
         model.data.costInfo[i.id, default: InstrumentCostInfo()].isin = v.isEmpty ? nil : v
     }
 

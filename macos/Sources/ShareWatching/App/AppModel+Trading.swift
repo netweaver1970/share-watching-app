@@ -52,14 +52,30 @@ extension AppModel {
     @discardableResult
     func addBroker(kind: String, preset: BrokerConfiguration? = nil) -> String {
         var c = preset ?? BrokerConfiguration(kind: kind, name: BrokerRegistry.shared.kind(kind)?.name ?? kind)
-        if preset != nil {
-            // A second Me.direct gets its own id (its secrets and orders are kept apart).
-            if brokerConfig(c.id) != nil { c.id = UUID().uuidString }
-        }
+        // Every broker added from a preset gets its own id: the secrets and order history of one
+        // removed earlier (orders stay as history under its id) don't attach to the new one.
+        if preset != nil { c.id = UUID().uuidString }
         c.addToPortfolio = !isPractice(c)
         updateBroker(c)
         if data.activeBrokerID == nil { data.activeBrokerID = c.id }
         return c.id
+    }
+
+    struct BrokerChoice: Identifiable {
+        var name: String
+        var kind: String
+        var preset: BrokerConfiguration?
+        var practice: Bool
+        var id: String { kind + "/" + (preset?.id ?? "") }
+    }
+
+    /// What can be added, from every registered kind and its presets, sorted into practice and real.
+    var brokerChoices: [BrokerChoice] {
+        BrokerRegistry.shared.allKinds.flatMap { k in
+            (k.presetsOnly ? [] : [BrokerChoice(name: k.name, kind: k.id, preset: nil,
+                                                practice: isPractice(BrokerConfiguration(kind: k.id, name: k.name)))])
+                + k.presets.map { BrokerChoice(name: $0.name, kind: k.id, preset: $0, practice: isPractice($0)) }
+        }
     }
 
     /// Removes a broker and its Keychain items. Its orders stay in the list as history.
@@ -130,11 +146,38 @@ extension AppModel {
     // MARK: orders
 
     /// Checks an order before it goes out. Throws with the reason it can't.
+    enum ISINSource: Equatable { case saved, name, provider(String) }
+
+    /// The instrument's ISIN: the saved one, one written in its name, or the data provider's
+    /// (one request at EODHD, once a session). Nothing is saved here: the trade screen saves the
+    /// ISIN of an order you place, so a provider's guess is never kept unchecked.
+    func findISIN(_ inst: Instrument) async -> (isin: String, source: ISINSource)? {
+        if let s = data.costInfo(for: inst).isin, !s.isEmpty { return (s, .saved) }
+        if let n = ISIN.find(in: inst.name) { return (n, .name) }
+        guard let p = try? provider(inst.providerID) else { return nil }
+        let source = ISINSource.provider(config(inst.providerID)?.name ?? p.displayName)
+        if let known = providerISINs[inst.id] { return known.map { ($0, source) } }
+        let lookup = isinLookups[inst.id] ?? Task { @MainActor in
+            do {
+                let found = try await p.isin(for: inst)
+                return .success(found.flatMap { ISIN.isValid($0) ? $0.uppercased() : nil })
+            } catch { return .failure(error) }
+        }
+        isinLookups[inst.id] = lookup
+        let result = await lookup.value
+        isinLookups[inst.id] = nil
+        // A failed request (offline, held back) is asked again later; an answer is kept.
+        guard case .success(let found) = result else { return nil }
+        providerISINs[inst.id] = .some(found)
+        return found.map { ($0, source) }
+    }
+
     func validate(_ r: OrderRequest, broker c: BrokerConfiguration, capabilities caps: BrokerCapabilities) throws {
         guard r.quantity > 0, r.quantity.isFinite else { throw TradeError.invalid("Enter a quantity above 0.") }
         if !caps.fractional && r.quantity != r.quantity.rounded() { throw TradeError.invalid("\(c.name) trades whole units only.") }
         if r.type == .limit, !(r.limitPrice.map { $0 > 0 } ?? false) { throw TradeError.invalid("Enter a limit price.") }
         if caps.needsISIN && (r.isin ?? "").isEmpty { throw TradeError.invalid("\(c.name) needs the ISIN.") }
+        if caps.needsISIN, let i = r.isin, !ISIN.isValid(i) { throw TradeError.invalid("\(i) is not a valid ISIN: check it.") }
         if r.type == .limit && r.currencyDiffers {
             throw TradeError.invalid("The limit is in \(r.instrument.currency), but this listing at \(c.name) trades in \(r.brokerInstrument.currency). Choose the \(r.instrument.currency) listing, or use a market order.")
         }

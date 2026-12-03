@@ -55,6 +55,22 @@ public struct EODHDProvider: MarketDataProvider {
         }
     }
 
+    /// The search answers with the ISIN of each listing: one call, for the code of the symbol.
+    public func isin(for instrument: Instrument) async throws -> String? {
+        let parts = instrument.symbol.split(separator: ".", maxSplits: 1).map(String.init)
+        guard let code = parts.first, !code.isEmpty else { return nil }
+        let exchange = parts.count > 1 ? parts[1] : nil
+        let rows = try await get("search/\(code)", ["limit": "50"]) as? [[String: Any]] ?? []
+        return Self.isin(in: rows, code: code, exchange: exchange)
+    }
+
+    /// The ISIN of the row for this code (and exchange, when the symbol has one).
+    static func isin(in rows: [[String: Any]], code: String, exchange: String?) -> String? {
+        let same = rows.filter { JSONPath.string($0["Code"])?.caseInsensitiveCompare(code) == .orderedSame }
+        let listed = exchange.map { ex in same.filter { JSONPath.string($0["Exchange"])?.caseInsensitiveCompare(ex) == .orderedSame } } ?? same
+        return listed.lazy.compactMap { JSONPath.string($0["ISIN"]).map { $0.uppercased() } }.first(where: ISIN.isValid)
+    }
+
     public func bars(for symbol: String, interval: BarInterval, range: DateInterval) async throws -> [Bar] {
         switch interval {
         case .d1, .w1, .mn1:

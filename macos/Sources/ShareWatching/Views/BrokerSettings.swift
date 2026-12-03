@@ -26,10 +26,15 @@ struct BrokersSettings: View {
                 }
                 HStack {
                     Menu {
-                        ForEach(BrokerRegistry.shared.allKinds, id: \.id) { k in
-                            Button(k.name) { selected = model.addBroker(kind: k.id) }
-                            ForEach(k.presets, id: \.id) { p in
-                                Button("    \(p.name)") { selected = model.addBroker(kind: k.id, preset: p) }
+                        let choices = model.brokerChoices
+                        Section("Practice money") {
+                            ForEach(choices.filter(\.practice)) { c in
+                                Button(c.name) { selected = model.addBroker(kind: c.kind, preset: c.preset) }
+                            }
+                        }
+                        Section("Your broker") {
+                            ForEach(choices.filter { !$0.practice }) { c in
+                                Button(c.name) { selected = model.addBroker(kind: c.kind, preset: c.preset) }
                             }
                         }
                     } label: { Image(systemName: "plus") }

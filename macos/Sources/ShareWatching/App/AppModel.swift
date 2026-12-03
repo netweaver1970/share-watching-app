@@ -39,6 +39,11 @@ final class AppModel {
     var showSearch = false
     /// Instrument to open the order-cost sheet for, and the alert being edited.
     var costSheetFor: Instrument?
+    /// ISINs data providers gave this session, by instrument id (nil: the provider had none).
+    /// Not saved: they are saved once you place an order with one or press Save.
+    var providerISINs: [String: String?] = [:]
+    /// Provider lookups under way, shared by whoever asks (a cancelled screen doesn't lose them).
+    var isinLookups: [String: Task<Result<String?, Error>, Never>] = [:]
     var editingAlert: AlertRule?
     /// Drawing being placed on the chart: the tool and the points clicked so far.
     var drawTool: DrawTool? { didSet { drawPending = [] } }

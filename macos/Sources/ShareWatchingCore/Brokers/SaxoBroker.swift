@@ -130,9 +130,14 @@ public actor SaxoBroker: BrowserSignIn {
                      ProviderField(key: "redirect", label: "Redirect URL", placeholder: "http://localhost/sharewatching", optional: true),
                      ProviderField(key: "token", label: "24-hour token (SIM)", placeholder: "developer.saxo → Get 24-hour token", secret: true, optional: true)],
             choices: ["environment": [.init("", "SIM: simulated money (test)"), .init("live", "LIVE: real money")]],
-            internalSecrets: ["session", "session.live"]
+            internalSecrets: ["session", "session.live"],
+            presets: [sim, live], presetsOnly: true
         ) { c, s, ctx in SaxoBroker(config: c, settings: s, context: ctx) }
     }
+
+    /// Saxo's test environment: simulated money, so a practice broker.
+    public static let sim = BrokerConfiguration(id: "saxo-sim", kind: BrokerRegistry.saxo, name: "Saxo Bank SIM", values: [:])
+    public static let live = BrokerConfiguration(id: "saxo", kind: BrokerRegistry.saxo, name: "Saxo Bank", values: ["environment": "live"])
 
     // MARK: sign-in
 
