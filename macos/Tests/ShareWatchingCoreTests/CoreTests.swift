@@ -1456,3 +1456,36 @@ actor PlannerTransport {
         try? FileManager.default.removeItem(at: dir)
     }
 }
+
+@Suite struct CrudFixTests {
+    let inst = Instrument(symbol: "ACME", providerID: "demo")
+
+    @Test func sameDayBuyCountsBeforeSellWhateverTheTime() throws {
+        let day = Calendar.current.startOfDay(for: TimeFormat.date.parse("2026-11-03")!)
+        let sell = Trade(date: day.addingTimeInterval(10 * 3600), kind: .sell, instrument: inst, quantity: 5, price: 12)
+        let buy = Trade(date: day.addingTimeInterval(11 * 3600), kind: .buy, instrument: inst, quantity: 5, price: 10)
+        #expect(PortfolioMath.chronological([sell, buy]).map(\.kind) == [.buy, .sell])
+        let l = try PortfolioMath.ledger([sell, buy], method: .fifo)
+        #expect(l.sales.count == 1)
+    }
+
+    @Test func importSkipsHeaderOnlyWhenPresentAndFindsDuplicates() throws {
+        let row = "2026-11-03,Buy,demo,ACME,Acme,EUR,5,10,1,first"
+        #expect(try PortfolioMath.importCSV(row + "\n").count == 1)
+        let withHeader = try PortfolioMath.importCSV(PortfolioMath.header + "\n" + row + "\n")
+        #expect(withHeader.count == 1)
+        let again = try PortfolioMath.importCSV(row)
+        #expect(PortfolioMath.sameTrade(withHeader[0], again[0]))
+    }
+
+    @Test func dismissedTriggerEventsStayAway() {
+        let e = TriggerEvent(date: .now, instrumentID: "x", symbol: "X", ruleID: UUID(), rule: "r",
+                             barTime: Date(timeIntervalSince1970: 86_400), interval: "1D", price: 1, chart: "General chart")
+        var log: [TriggerEvent] = [], dismissed: [String] = []
+        TriggerLog.add([e], to: &log)
+        TriggerLog.dismiss(log, in: &dismissed)
+        log.removeAll()
+        var again = e; again.id = UUID(); again.date = .now
+        #expect(TriggerLog.add([again], to: &log, dismissed: dismissed).isEmpty)
+    }
+}

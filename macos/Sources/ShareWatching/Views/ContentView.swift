@@ -116,7 +116,7 @@ struct SidebarView: View {
                                 Divider()
                                 Button("Order costs…") { model.costSheetFor = item.instrument }
                                 Button("Add alert…") { model.editingAlert = AlertRule(instrument: item.instrument,
-                                    condition: .priceBelow(((model.quotes[item.id]?.price ?? 0) * 0.95).rounded())) }
+                                    condition: .priceBelow(((model.quotes[item.id]?.price ?? 0) * 0.95).cents)) }
                                 Divider()
                                 Button("Remove from \(list.name)", role: .destructive) { model.remove(item.id, from: list.id) }
                             }

@@ -110,6 +110,8 @@ public struct AppData: Codable, Sendable {
     public var planFeatures: [String: PlanFeatures] = [:]
     /// Triggers that fired on a chart's newest bar, newest first (at most 500).
     public var triggerEvents: [TriggerEvent] = []
+    /// Events the user removed (by TriggerEvent.key), so the same bar does not log and notify again.
+    public var dismissedTriggers: [String] = []
 
     public static var initial: AppData {
         let demo = ProviderConfiguration(id: "demo", kind: ProviderRegistry.demo, name: "Demo (synthetic)")
@@ -157,6 +159,7 @@ extension AppData {
         llm = (try? c.decodeIfPresent(LLMSettings.self, forKey: .llm)) ?? LLMSettings()
         planFeatures = (try? c.decodeIfPresent([String: PlanFeatures].self, forKey: .planFeatures)) ?? [:]
         triggerEvents = (try? c.decodeIfPresent([TriggerEvent].self, forKey: .triggerEvents)) ?? []
+        dismissedTriggers = (try? c.decodeIfPresent([String].self, forKey: .dismissedTriggers)) ?? []
         convertCurrencies = try c.decodeIfPresent(Bool.self, forKey: .convertCurrencies) ?? true
     }
 

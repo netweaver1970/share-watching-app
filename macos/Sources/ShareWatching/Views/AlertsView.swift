@@ -5,6 +5,7 @@ import SwiftUI
 
 struct AlertsView: View {
     @Environment(AppModel.self) private var model
+    @State private var selected = Set<AlertRule.ID>()
 
     var body: some View {
         @Bindable var model = model
@@ -26,7 +27,7 @@ struct AlertsView: View {
                                        description: Text("Add one with + or from a chart's bell button."))
                     .frame(maxHeight: 220)
             } else {
-                Table(model.data.alerts) {
+                Table(model.data.alerts, selection: $selected) {
                     TableColumn("On") { r in
                         Toggle("", isOn: Binding(get: { r.enabled }, set: { on in
                             if let i = model.data.alerts.firstIndex(where: { $0.id == r.id }) {
@@ -61,6 +62,11 @@ struct AlertsView: View {
                     }
                 } primaryAction: { ids in
                     model.editingAlert = model.data.alerts.first { ids.contains($0.id) }
+                }
+                .onDeleteCommand {
+                    model.data.alerts.removeAll { selected.contains($0.id) }
+                    selected = []
+                    model.alertsChanged()
                 }
                 .frame(minHeight: 180)
             }
@@ -99,7 +105,7 @@ struct AlertsView: View {
         var inst = model.knownInstruments.first!
         if case .instrument(let id) = model.selection, let i = model.instrument(id) { inst = i }
         let p = model.quotes[inst.id]?.price ?? 0
-        return AlertRule(instrument: inst, condition: .priceBelow((p * 0.95).rounded()))
+        return AlertRule(instrument: inst, condition: .priceBelow((p * 0.95).cents))
     }
 }
 
@@ -107,14 +113,25 @@ struct AlertEditor: View {
     @Environment(AppModel.self) private var model
     @Environment(\.dismiss) private var dismiss
     @State var rule: AlertRule
-    @State private var kind: AlertCondition.Kind = .priceBelow
-    @State private var value: Double = 0
+    @State private var kind: AlertCondition.Kind
+    @State private var value: Double
     @State private var ind = IndicatorAlert.suggested(for: IndicatorSpec(kind: .movingAverage, length: 200))
+
+    // Start from the rule's own condition. Set in onAppear instead, the change of kind would
+    // reset the value to that kind's default and overwrite the threshold being edited.
+    init(rule: AlertRule) {
+        _rule = State(initialValue: rule)
+        _kind = State(initialValue: rule.condition.kind)
+        _value = State(initialValue: rule.condition.value)
+    }
 
     var body: some View {
         Form {
             Picker("ETF", selection: $rule.instrument) {
-                ForEach(model.knownInstruments) { Text("\($0.symbol)  \($0.name)").tag($0) }
+                // The rule's own symbol too, when it is no longer on a watchlist or in the portfolio.
+                ForEach(model.knownInstruments.contains(rule.instrument) ? model.knownInstruments : [rule.instrument] + model.knownInstruments) {
+                    Text("\($0.symbol)  \($0.name)").tag($0)
+                }
             }
             Picker("Alert when", selection: $kind) {
                 ForEach(AlertCondition.Kind.allCases) { Text($0.rawValue).tag($0) }
@@ -145,15 +162,13 @@ struct AlertEditor: View {
         .padding(20)
         .frame(width: 520)
         .onAppear {
-            kind = rule.condition.kind
-            value = rule.condition.value
             if case .indicator(let a) = rule.condition { ind = a }
             else if let first = model.data.chart.specs.first { ind = .suggested(for: first) }
         }
         .onChange(of: kind) { old, new in
             guard old != new else { return }
             switch new {
-            case .priceAbove, .priceBelow: value = model.quotes[rule.instrument.id]?.price.rounded() ?? value
+            case .priceAbove, .priceBelow: value = model.quotes[rule.instrument.id]?.price.cents ?? value
             case .dayChangeBelow, .dayChangeAbove: value = 3
             case .dropFromHigh: value = 10
             case .aboveAverage, .belowAverage: value = 200
@@ -274,4 +289,9 @@ struct MenuBarContent: View {
         .padding(12)
         .frame(width: 320)
     }
+}
+
+extension Double {
+    /// Rounded to two decimals: a price level for an alert (whole units are too coarse for a cheap ETF).
+    var cents: Double { (self * 100).rounded() / 100 }
 }

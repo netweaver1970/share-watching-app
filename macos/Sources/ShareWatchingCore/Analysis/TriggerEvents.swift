@@ -37,6 +37,12 @@ public struct TriggerEvent: Codable, Hashable, Identifiable, Sendable {
 public enum TriggerLog {
     public static let cap = 500
 
+    /// Remembers removed events (newest last, capped) so they stay removed.
+    public static func dismiss(_ events: [TriggerEvent], in dismissed: inout [String]) {
+        dismissed += events.map(\.key).filter { !dismissed.contains($0) }
+        if dismissed.count > cap { dismissed.removeFirst(dismissed.count - cap) }
+    }
+
     /// Events for the rules that fire on the newest bar.
     public static func newestBar(_ results: [TriggerResult], bars: [Bar], specs: [IndicatorSpec],
                                  instrumentID: String, symbol: String, interval: BarInterval,
@@ -51,12 +57,11 @@ public enum TriggerLog {
 
     /// Adds the events not logged yet (same rule, symbol, interval and bar), newest first, capped.
     /// Returns the ones that were new.
+    /// Events whose key is in `dismissed` (removed by the user) are not added again.
     @discardableResult
-    public static func add(_ events: [TriggerEvent], to log: inout [TriggerEvent]) -> [TriggerEvent] {
+    public static func add(_ events: [TriggerEvent], to log: inout [TriggerEvent], dismissed: [String] = []) -> [TriggerEvent] {
         var added: [TriggerEvent] = []
-        for e in events where !log.contains(where: {
-            $0.ruleID == e.ruleID && $0.instrumentID == e.instrumentID && $0.interval == e.interval && $0.barTime == e.barTime
-        }) {
+        for e in events where !dismissed.contains(e.key) && !log.contains(where: { $0.key == e.key }) {
             log.insert(e, at: 0)
             added.append(e)
         }
@@ -79,4 +84,9 @@ public enum TriggerLog {
         }
         return out
     }
+}
+
+extension TriggerEvent {
+    /// One firing: the rule, symbol, interval and bar.
+    public var key: String { "\(ruleID.uuidString)|\(instrumentID)|\(interval)|\(barTime.timeIntervalSince1970)" }
 }

@@ -6,6 +6,7 @@ import UniformTypeIdentifiers
 
 struct PortfolioView: View {
     @Environment(AppModel.self) private var model
+    @State private var selectedTrades = Set<Trade.ID>()
     @State private var editing: Trade?
     @State private var message: String?
     @State private var splitSuggestions: [Trade]?
@@ -145,7 +146,7 @@ struct PortfolioView: View {
     }
 
     var transactionsTable: some View {
-        Table(model.data.transactions.sorted { $0.date > $1.date }) {
+        Table(model.data.transactions.sorted { $0.date > $1.date }, selection: $selectedTrades) {
             TableColumn("Date") { t in Text(t.date.formatted(date: .abbreviated, time: .omitted)) }
             TableColumn("Kind") { t in Text(t.kind.rawValue) }
             TableColumn("Symbol") { t in Text(t.instrument.isCash ? "Cash (\(t.instrument.currency))" : t.instrument.symbol) }
@@ -163,6 +164,10 @@ struct PortfolioView: View {
             }
         } primaryAction: { ids in
             editing = model.data.transactions.first { ids.contains($0.id) }
+        }
+        .onDeleteCommand {
+            model.data.transactions.removeAll { selectedTrades.contains($0.id) }
+            selectedTrades = []
         }
     }
 
@@ -183,8 +188,10 @@ struct PortfolioView: View {
         guard panel.runModal() == .OK, let url = panel.url else { return }
         do {
             let txs = try PortfolioMath.importCSV(String(contentsOf: url, encoding: .utf8))
-            model.data.transactions += txs
-            message = "Imported \(txs.count) transactions."
+            // Importing the same file twice must not double every holding.
+            let new = txs.filter { t in !model.data.transactions.contains { PortfolioMath.sameTrade($0, t) } }
+            model.data.transactions += new
+            message = "Imported \(new.count) transactions" + (new.count < txs.count ? " (\(txs.count - new.count) already there)." : ".")
         } catch { message = error.localizedDescription }
     }
 }
@@ -194,6 +201,8 @@ struct TransactionEditor: View {
     @Environment(\.dismiss) private var dismiss
     @State var transaction: Trade
     var onSave: (Trade) -> Void
+    /// The security before the kind was switched to a cash kind, to put back when it is switched back.
+    @State private var lastSecurity: Instrument?
 
     var body: some View {
         Form {
@@ -202,10 +211,11 @@ struct TransactionEditor: View {
                 transaction.kind = k
                 // Cash entries belong to a cash account, not to a security.
                 if k.isCash && !wasCash {
+                    lastSecurity = transaction.instrument
                     transaction.instrument = .cash(model.data.baseCurrency)
                     transaction.quantity = 1
                 } else if !k.isCash && wasCash {
-                    transaction.instrument = instruments.first ?? Instrument(symbol: "", providerID: model.data.activeProviderID)
+                    transaction.instrument = lastSecurity ?? instruments.first ?? Instrument(symbol: "", providerID: model.data.activeProviderID)
                 }
                 if k == .split { transaction.price = 0; transaction.fees = 0; if transaction.quantity == 1 { transaction.quantity = 2 } }
             })) {
@@ -216,8 +226,10 @@ struct TransactionEditor: View {
                     ForEach(Array(Set(Currencies.common + [transaction.instrument.currency])).sorted(), id: \.self) { Text($0).tag($0) }
                 }
             } else {
-                Picker("Symbol", selection: $transaction.instrument) {
-                    ForEach(instruments, id: \.self) { Text("\($0.symbol)  (\(model.config($0.providerID)?.name ?? $0.providerID))").tag($0) }
+                // By id: the same symbol can come with more or fewer details (read back from CSV).
+                Picker("Symbol", selection: Binding(get: { transaction.instrument.id },
+                                                    set: { id in if let i = instruments.first(where: { $0.id == id }) { transaction.instrument = i } })) {
+                    ForEach(instruments) { Text("\($0.symbol)  (\(model.config($0.providerID)?.name ?? $0.providerID))").tag($0.id) }
                 }
             }
             DatePicker("Date", selection: $transaction.date, displayedComponents: .date)

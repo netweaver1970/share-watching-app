@@ -808,8 +808,11 @@ extension AppModel {
     /// Asks each holding's provider for splits after its first buy (one request per holding).
     func findSplits() async -> (suggestions: [Trade], errors: [String]) {
         var out: [Trade] = [], errors: [String] = []
-        let held = Set(data.transactions.filter { $0.kind == .buy && !$0.instrument.isCash }.map(\.instrument))
-        for inst in held.sorted(by: { $0.symbol < $1.symbol }) {
+        // One per instrument id: a buy read back from CSV can differ from one entered here in
+        // fields that are not part of the id (exchange, type) and would otherwise ask twice.
+        var held: [String: Instrument] = [:]
+        for t in data.transactions where t.kind == .buy && !t.instrument.isCash { held[t.instrument.id] = held[t.instrument.id] ?? t.instrument }
+        for inst in held.values.sorted(by: { $0.symbol < $1.symbol }) {
             guard let p = try? provider(inst.providerID) else { continue }
             let first = data.transactions.filter { $0.instrument.id == inst.id && $0.kind == .buy }.map(\.date).min() ?? .distantPast
             do {
@@ -828,6 +831,12 @@ extension AppModel {
 extension AppModel {
     // MARK: trigger events
 
+    /// Removes events from the log for good: the same bar does not come back on the next check.
+    func removeTriggerEvents(_ ids: Set<UUID>) {
+        TriggerLog.dismiss(data.triggerEvents.filter { ids.contains($0.id) }, in: &data.dismissedTriggers)
+        data.triggerEvents.removeAll { ids.contains($0.id) }
+    }
+
     /// Logs (and notifies) the triggers that fire on the newest bar of a chart.
     func recordTriggers(_ results: [TriggerResult], bars: [Bar], settings s: ChartSettings, instrument: Instrument) {
         guard !s.style.timeless, !results.isEmpty else { return }
@@ -836,7 +845,7 @@ extension AppModel {
                                           symbol: instrument.symbol, interval: s.interval, chart: chart)
         guard !events.isEmpty else { return }
         var log = data.triggerEvents
-        let added = TriggerLog.add(events, to: &log)
+        let added = TriggerLog.add(events, to: &log, dismissed: data.dismissedTriggers)
         guard !added.isEmpty else { return }
         data.triggerEvents = log
         for e in added {

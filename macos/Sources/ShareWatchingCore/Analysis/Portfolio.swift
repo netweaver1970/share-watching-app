@@ -139,7 +139,7 @@ public enum PortfolioMath {
         var sales: [RealisedSale] = []
         var cash: [String: Double] = [:]
         var interest = 0.0, costs = 0.0, hasCash = false
-        for t in txs.sorted(by: { $0.date < $1.date }) {
+        for t in chronological(txs) {
             let k = t.instrument.id
             // Cash in the major unit (pence to pounds); fees are taken in the same currency.
             let (ccy, factor) = Currencies.major(t.instrument.currency)
@@ -209,6 +209,25 @@ public enum PortfolioMath {
     }
 
     /// Splits after a holding's first buy that have no split transaction yet (within a day).
+    /// In date order; on the same day money comes in before it goes out (deposits, buys and
+    /// splits before sells and withdrawals), whatever the hidden time of day each was entered at.
+    public static func chronological(_ txs: [Trade]) -> [Trade] {
+        let cal = Calendar.current
+        func rank(_ k: Trade.Kind) -> Int { k == .sell || k == .withdrawal ? 1 : 0 }
+        return txs.sorted {
+            let a = cal.startOfDay(for: $0.date), b = cal.startOfDay(for: $1.date)
+            if a != b { return a < b }
+            if rank($0.kind) != rank($1.kind) { return rank($0.kind) < rank($1.kind) }
+            return $0.date < $1.date
+        }
+    }
+
+    /// The same trade, as far as an import can tell: same day, kind, instrument, units and price.
+    public static func sameTrade(_ a: Trade, _ b: Trade) -> Bool {
+        Calendar.current.isDate(a.date, inSameDayAs: b.date) && a.kind == b.kind && a.instrument.id == b.instrument.id
+            && abs(a.quantity - b.quantity) < 1e-9 && abs(a.price - b.price) < 1e-9
+    }
+
     public static func splitSuggestions(_ splits: [StockSplit], instrument: Instrument, trades: [Trade]) -> [Trade] {
         let mine = trades.filter { $0.instrument.id == instrument.id }
         guard let first = mine.filter({ $0.kind == .buy }).map(\.date).min() else { return [] }
@@ -234,9 +253,11 @@ public enum PortfolioMath {
 
     public static func importCSV(_ text: String) throws -> [Trade] {
         var out: [Trade] = []
-        for (n, line) in text.split(whereSeparator: \.isNewline).enumerated() where n > 0 {
+        for (n, line) in text.split(whereSeparator: \.isNewline).enumerated() {
             let f = splitCSV(String(line))
-            guard f.count >= 9 else { throw PortfolioError.badCSV(line: n + 1, reason: "expected 10 columns") }
+            // A header row is skipped; a file without one keeps its first trade.
+            if n == 0 && f.first?.trimmingCharacters(in: .whitespaces).lowercased() == "date" { continue }
+            guard f.count >= 9 else { throw PortfolioError.badCSV(line: n + 1, reason: "expected at least 9 columns") }
             guard let date = TimeFormat.date.parse(f[0]) ?? TimeFormat.iso8601.parse(f[0]),
                   let kind = Trade.Kind(rawValue: f[1].capitalized),
                   let q = Double(f[6]), let p = Double(f[7]) else {

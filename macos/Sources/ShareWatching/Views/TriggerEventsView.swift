@@ -56,14 +56,15 @@ struct TriggerEventsView: View {
                     if let e = event(ids.first) {
                         Button("Open \(e.symbol)'s Chart") { open(e) }
                     }
-                    Button("Remove", role: .destructive) { model.data.triggerEvents.removeAll { ids.contains($0.id) } }
+                    Button("Remove", role: .destructive) { model.removeTriggerEvents(ids); selection.subtract(ids) }
                 } primaryAction: { ids in
                     if let e = event(ids.first) { open(e) }
                 }
+                .onDeleteCommand { model.removeTriggerEvents(selection); selection = [] }
                 HStack {
                     Text("\(rows.count) of \(model.data.triggerEvents.count)").foregroundStyle(.secondary)
                     Spacer()
-                    Button("Clear All", role: .destructive) { model.data.triggerEvents.removeAll(); selection = [] }
+                    Button("Clear All", role: .destructive) { model.removeTriggerEvents(Set(model.data.triggerEvents.map(\.id))); selection = [] }
                 }
             }
         }

@@ -419,7 +419,7 @@ struct ChartScreen: View {
                 .help("What buying or selling this costs at each broker, with taxes")
             Button {
                 let p = model.quotes[instrument.id]?.price ?? computed.bars.last?.close ?? 0
-                model.editingAlert = AlertRule(instrument: instrument, condition: .priceBelow((p * 0.95).rounded()))
+                model.editingAlert = AlertRule(instrument: instrument, condition: .priceBelow((p * 0.95).cents))
             } label: { Label("Add alert", systemImage: "bell.badge") }
                 .help("Get a notification when a price or indicator condition is met")
             Button { inspectorTab = "context"; showContext.toggle() } label: { Label("Context", systemImage: "sidebar.right") }
