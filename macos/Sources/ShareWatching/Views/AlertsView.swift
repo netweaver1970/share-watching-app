@@ -109,6 +109,7 @@ struct AlertEditor: View {
     @State var rule: AlertRule
     @State private var kind: AlertCondition.Kind = .priceBelow
     @State private var value: Double = 0
+    @State private var ind = IndicatorAlert.suggested(for: IndicatorSpec(kind: .movingAverage, length: 200))
 
     var body: some View {
         Form {
@@ -118,7 +119,11 @@ struct AlertEditor: View {
             Picker("Alert when", selection: $kind) {
                 ForEach(AlertCondition.Kind.allCases) { Text($0.rawValue).tag($0) }
             }
-            TextField(label, value: $value, format: .number)
+            if kind == .indicator {
+                IndicatorAlertForm(alert: $ind)
+            } else {
+                TextField(label, value: $value, format: .number)
+            }
             if let p = model.quotes[rule.instrument.id]?.price {
                 Text("Current price \(Fmt.price(p))").font(.caption).foregroundStyle(.secondary)
             }
@@ -128,7 +133,7 @@ struct AlertEditor: View {
                 Spacer()
                 Button("Cancel") { dismiss() }.keyboardShortcut(.cancelAction)
                 Button("Save") {
-                    let c = AlertCondition.make(kind, value)
+                    let c = kind == .indicator ? AlertCondition.indicator(ind) : AlertCondition.make(kind, value)
                     if c != rule.condition { rule.armed = true }
                     rule.condition = c
                     model.saveAlert(rule)
@@ -142,6 +147,8 @@ struct AlertEditor: View {
         .onAppear {
             kind = rule.condition.kind
             value = rule.condition.value
+            if case .indicator(let a) = rule.condition { ind = a }
+            else if let first = model.data.chart.specs.first { ind = .suggested(for: first) }
         }
         .onChange(of: kind) { old, new in
             guard old != new else { return }
@@ -152,6 +159,7 @@ struct AlertEditor: View {
             case .aboveAverage, .belowAverage: value = 200
             case .rsiBelow: value = 30
             case .rsiAbove: value = 70
+            case .indicator: break
             }
         }
     }
@@ -170,8 +178,60 @@ struct AlertEditor: View {
         case .dropFromHigh: "Compared with the highest close of the last 252 trading days (about a year)."
         case .aboveAverage, .belowAverage: "Simple moving average of daily closes, with today's live price as the last value. 200 is the common long-term trend line."
         case .rsiBelow, .rsiAbove: "RSI(14) on daily closes: below 30 is usually read as oversold, above 70 as overbought."
+        case .indicator: "Any indicator from the chart, on daily bars with the live price as today's. The alert keeps its own copy of the settings. Fires when the condition becomes true."
         default: "Fires once when the condition becomes true, and again only after it has been false."
         }
+    }
+}
+
+struct IndicatorAlertForm: View {
+    @Environment(AppModel.self) private var model
+    @Binding var alert: IndicatorAlert
+
+    var choices: [IndicatorSpec] {
+        let chart = model.data.chart.specs
+        return chart.contains { $0.id == alert.spec.id } ? chart : [alert.spec] + chart
+    }
+
+    var body: some View {
+        Picker("Indicator", selection: Binding(get: { alert.spec.id }, set: { id in
+            if let s = choices.first(where: { $0.id == id }) { alert = .suggested(for: s) }
+        })) {
+            ForEach(choices) { Text($0.label).tag($0.id) }
+        }
+        Picker("When", selection: Binding(get: {
+            if case .line(let i) = alert.subject { return i }
+            return -1
+        }, set: { alert.subject = $0 < 0 ? .price : .line($0) })) {
+            Text("The price").tag(-1)
+            ForEach(Array(alert.spec.lineNames.enumerated()), id: \.offset) { i, n in Text(n).tag(i) }
+        }
+        Picker("", selection: $alert.above) {
+            Text("rises above").tag(true)
+            Text("falls below").tag(false)
+        }
+        .pickerStyle(.segmented)
+        Picker("Than", selection: Binding(get: {
+            switch alert.target {
+            case .value: -2
+            case .price: -1
+            case .line(let i): i
+            }
+        }, set: { t in
+            switch t {
+            case -2: alert.target = .value(alert.spec.levels.first ?? 0)
+            case -1: alert.target = .price
+            default: alert.target = .line(t)
+            }
+        })) {
+            Text("A level").tag(-2)
+            Text("The price").tag(-1)
+            ForEach(Array(alert.spec.lineNames.enumerated()), id: \.offset) { i, n in Text(n).tag(i) }
+        }
+        if case .value(let v) = alert.target {
+            TextField("Level", value: Binding(get: { v }, set: { alert.target = .value($0) }), format: .number)
+        }
+        Text("Alert: \(alert.text)").font(.callout.bold())
     }
 }
 

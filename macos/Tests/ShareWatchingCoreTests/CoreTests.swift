@@ -625,3 +625,85 @@ final class FakeHTTP: @unchecked Sendable {
         #expect(abs(r - 0.10) < 1e-6)
     }
 }
+
+@Suite struct IndicatorBuilderTests {
+    func bars(_ closes: [Double]) -> [Bar] {
+        closes.enumerated().map { i, c in Bar(time: Date(timeIntervalSince1970: Double(i) * 86_400), open: c, high: c + 1, low: c - 1, close: c, volume: 100) }
+    }
+
+    @Test func weightedAndHull() {
+        let w = Indicators.wma([1, 2, 3, 4], 3)
+        #expect(w[1] == nil && abs(w[2]! - (1 + 4 + 9) / 6.0) < 1e-12 && abs(w[3]! - (2 + 6 + 12) / 6.0) < 1e-12)
+        // Hull follows a straight line exactly.
+        let line = (0..<40).map(Double.init)
+        let h = Indicators.hma(line, 9)
+        #expect(abs(h.last!! - 39) < 1e-9)
+    }
+
+    @Test func stochasticAndChannel() {
+        let b = bars([10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20])
+        let st = Indicators.stochastic(b, 5, smoothK: 1, d: 3)
+        // Close 20, window low 15 (16-1), high 21 → 5/6.
+        #expect(abs(st.k.last!! - 5.0 / 6 * 100) < 1e-9 && st.d.last!! > 0)
+        let ch = Indicators.donchian(b, 3)
+        #expect(ch.upper.last!! == 21 && ch.lower.last!! == 17)
+    }
+
+    @Test func everyKindComputesAlignedLines() {
+        let b = bars((0..<300).map { 100 + 10 * sin(Double($0) / 9) })
+        for k in IndicatorKind.allCases {
+            let out = IndicatorEngine.compute(IndicatorSpec(kind: k), bars: b)
+            #expect(out.lines.count == out.spec.lineNames.count, "\(k)")
+            for l in out.lines {
+                #expect(l.values.count == b.count, "\(k) \(l.name)")
+                #expect(l.values.last! != nil, "\(k) \(l.name)")
+            }
+        }
+        let rsi = IndicatorEngine.compute(IndicatorSpec(kind: .rsi, smoothing: 5), bars: b)
+        #expect(rsi.fixedRange == 0...100 && rsi.spec.label == "RSI 14 ~5")
+    }
+
+    @Test func oldChartSettingsBecomeSpecs() throws {
+        var c = ChartSettings()
+        c.sma = 200; c.ema = nil; c.rsi = true; c.macd = true
+        #expect(c.specs.map(\.label) == ["SMA 200", "RSI 14", "MACD 12 26 9"])
+        let old = try JSONDecoder.app.decode(ChartSettings.self, from: JSONEncoder.app.encode(c))
+        #expect(old.indicators == nil && old.specs.count == 3)
+        c.specs = [IndicatorSpec(kind: .movingAverage, maType: .hma, length: 21)]
+        let back = try JSONDecoder.app.decode(ChartSettings.self, from: JSONEncoder.app.encode(c))
+        #expect(back.specs.map(\.label) == ["HMA 21"])
+    }
+}
+
+@Suite struct IndicatorAlertTests {
+    func bars(_ closes: [Double]) -> [Bar] {
+        closes.enumerated().map { i, c in Bar(time: Date(timeIntervalSince1970: Double(i) * 86_400), open: c, high: c, low: c, close: c) }
+    }
+
+    @Test func priceAgainstAverageAndLevels() {
+        let b = bars(Array(repeating: 100.0, count: 30))
+        let ma = IndicatorAlert.suggested(for: IndicatorSpec(kind: .movingAverage, length: 10))
+        #expect(ma.text == "price falls below SMA 10")
+        let r = AlertEvaluator.read(.indicator(ma), price: 95, previousClose: 100, closes: b.map(\.close), bars: b)!
+        #expect(r.met)  // 95 < average of nine 100s and 95
+        let r2 = AlertEvaluator.read(.indicator(ma), price: 101, previousClose: 100, closes: b.map(\.close), bars: b)!
+        #expect(!r2.met)
+
+        let rsi = IndicatorAlert(spec: IndicatorSpec(kind: .rsi), subject: .line(0), above: false, target: .value(30))
+        let falling = bars((0..<40).map { 100 - Double($0) })
+        #expect(AlertEvaluator.read(.indicator(rsi), price: 59, previousClose: 61, closes: falling.map(\.close), bars: falling)!.met)
+    }
+
+    @Test func lineAgainstLineAndRoundTrip() throws {
+        let up = bars((0..<80).map { 100 + Double($0) * Double($0) / 50 })
+        let macd = IndicatorAlert.suggested(for: IndicatorSpec(kind: .macd))
+        #expect(macd.text == "MACD 12 26 9 rises above its signal line")
+        let r = AlertEvaluator.read(.indicator(macd), price: up.last!.close + 5, previousClose: up.last!.close,
+                                    closes: up.map(\.close), bars: up)!
+        #expect(r.met)
+        let rule = AlertRule(instrument: Instrument(symbol: "X", name: "", exchange: "", currency: "EUR", type: "", providerID: "p"),
+                             condition: .indicator(macd))
+        let back = try JSONDecoder.app.decode(AlertRule.self, from: JSONEncoder.app.encode(rule))
+        #expect(back == rule)
+    }
+}

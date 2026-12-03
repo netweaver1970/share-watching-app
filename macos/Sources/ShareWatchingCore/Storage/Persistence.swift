@@ -29,7 +29,15 @@ public struct ChartSettings: Codable, Hashable, Sendable {
     public var vwap = false
     public var rsi = true
     public var macd = false
+    /// The user's indicators. nil in files from before the builder: then the fixed settings
+    /// above are converted (see `specs`).
+    public var indicators: [IndicatorSpec]?
     public init() {}
+
+    public var specs: [IndicatorSpec] {
+        get { indicators ?? IndicatorEngine.legacy(sma: sma, ema: ema, bollinger: bollinger, vwap: vwap, rsi: rsi, macd: macd) }
+        set { indicators = newValue }
+    }
 }
 
 public struct AppData: Codable, Sendable {

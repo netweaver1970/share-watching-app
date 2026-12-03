@@ -8,6 +8,7 @@ struct ShareWatchingApp: App {
     @State private var model = AppModel()
     @NSApplicationDelegateAdaptor(AppDelegate.self) private var delegate
     @AppStorage("showContext") private var showContext = false
+    @AppStorage("inspectorTab") private var inspectorTab = "context"
 
     var body: some Scene {
         Window("Share Watching", id: "main") {
@@ -22,8 +23,17 @@ struct ShareWatchingApp: App {
                     .keyboardShortcut("k", modifiers: .command)
             }
             CommandGroup(after: .sidebar) {
-                Toggle("Show Context", isOn: $showContext)
-                    .keyboardShortcut("i", modifiers: [.command, .option])
+                Button(showContext && inspectorTab == "context" ? "Hide Context" : "Show Context") {
+                    let open = !(showContext && inspectorTab == "context")
+                    inspectorTab = "context"
+                    showContext = open
+                }
+                .keyboardShortcut("i", modifiers: [.command, .option])
+                Button("Edit Indicators") {
+                    inspectorTab = "indicators"
+                    showContext = true
+                }
+                .keyboardShortcut("e", modifiers: [.command, .option])
             }
             CommandMenu("Market") {
                 Button("Refresh Quotes") { Task { await model.refreshQuotes(force: true) } }

@@ -28,7 +28,7 @@ final class AppModel {
     /// Instrument to open the order-cost sheet for, and the alert being edited.
     var costSheetFor: Instrument?
     var editingAlert: AlertRule?
-    private var dailyCloses: [String: (at: Date, closes: [Double], includesToday: Bool)] = [:]
+    private var dailyHistory: [String: (at: Date, bars: [Bar], includesToday: Bool)] = [:]
     /// Bumped on every secret change: Keychain reads are not observable, this makes views refresh.
     var secretsRevision = 0
 
@@ -44,6 +44,8 @@ final class AppModel {
         self.secrets = secrets
         self.cache = cache
         self.data = store.load()
+        // Settings from before the indicator builder: convert once, so the specs keep stable ids.
+        if data.chart.indicators == nil { data.chart.indicators = data.chart.specs }
         if let first = data.watchlists.first?.items.first { selection = .instrument(first.id) }
         startRefreshing()
         AppDelegate.keepRunning = data.keepRunningForAlerts && data.alerts.contains(where: \.enabled)
@@ -241,14 +243,14 @@ final class AppModel {
     }
 
     /// Daily closes for history-based alerts, refreshed at most every 15 minutes per instrument.
-    func closes(for inst: Instrument) async -> (closes: [Double], includesToday: Bool)? {
-        if let c = dailyCloses[inst.id], Date.now.timeIntervalSince(c.at) < 900 { return (c.closes, c.includesToday) }
+    func history(for inst: Instrument) async -> (bars: [Bar], includesToday: Bool)? {
+        if let c = dailyHistory[inst.id], Date.now.timeIntervalSince(c.at) < 900 { return (c.bars, c.includesToday) }
         guard let p = try? provider(inst.providerID) else { return nil }
         let range = DateInterval(start: .now.addingTimeInterval(-400 * 86_400), end: .now)
         guard let bars = try? await cache.bars(provider: p, symbol: inst.symbol, interval: .d1, range: range), !bars.isEmpty else { return nil }
         let today = Calendar.utcGregorian.isDate(bars.last!.time, inSameDayAs: .now)
-        dailyCloses[inst.id] = (.now, bars.map(\.close), today)
-        return (bars.map(\.close), today)
+        dailyHistory[inst.id] = (.now, bars, today)
+        return (bars, today)
     }
 
     /// Latest reading per rule, for the Alerts page.
@@ -257,13 +259,14 @@ final class AppModel {
     func checkAlerts() async {
         for rule in data.alerts where rule.enabled {
             guard let q = quotes[rule.instrument.id] else { continue }
-            var history: (closes: [Double], includesToday: Bool) = ([], false)
+            var hist: (bars: [Bar], includesToday: Bool) = ([], false)
             if rule.condition.needsHistory {
-                guard let h = await closes(for: rule.instrument) else { continue }
-                history = h
+                guard let h = await history(for: rule.instrument) else { continue }
+                hist = h
             }
             guard let reading = AlertEvaluator.read(rule.condition, price: q.price, previousClose: q.previousClose,
-                                                    closes: history.closes, closesIncludeToday: history.includesToday)
+                                                    closes: hist.bars.map(\.close), closesIncludeToday: hist.includesToday,
+                                                    bars: hist.bars)
             else { continue }
             alertReadings[rule.id] = reading
             // The rule may have been edited or removed while we were fetching.

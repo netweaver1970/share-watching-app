@@ -1,30 +1,42 @@
 // SPDX-License-Identifier: Apache-2.0
 // Price chart with overlays and sub-panes (volume, RSI, MACD), built on Swift Charts.
 // The x axis is the bar index, so nights, weekends and holidays leave no gaps.
+import AppKit
 import Charts
 import ShareWatchingCore
 import SwiftUI
 
 struct Computed {
     var bars: [Bar] = []
-    var sma: [Double?] = []
-    var ema: [Double?] = []
-    var bands: Indicators.Bands?
-    var vwap: [Double?] = []
-    var rsi: [Double?] = []
-    var macd: Indicators.MACD?
+    var outputs: [IndicatorOutput] = []
 
     init() {}
 
     init(raw: [Bar], settings s: ChartSettings) {
         bars = s.style == .heikinAshi ? BarAggregator.heikinAshi(raw) : raw
-        let close = raw.map(\.close)
-        if let n = s.sma { sma = Indicators.sma(close, n) }
-        if let n = s.ema { ema = Indicators.ema(close, n) }
-        if s.bollinger { bands = Indicators.bollinger(close) }
-        if s.vwap { vwap = Indicators.vwap(raw, anchorDaily: s.interval.isIntraday) }
-        if s.rsi { rsi = Indicators.rsi(close) }
-        if s.macd { macd = Indicators.macd(close) }
+        outputs = s.specs.filter(\.visible).map { IndicatorEngine.compute($0, bars: raw, intraday: s.interval.isIntraday) }
+    }
+
+    var overlays: [IndicatorOutput] { outputs.filter { $0.spec.kind.overlay } }
+    var panes: [IndicatorOutput] { outputs.filter { !$0.spec.kind.overlay } }
+}
+
+extension Color {
+    /// "#RRGGBB"; `shade` > 0 turns the hue for a spec's second line.
+    init(hex: String, shade: Int = 0) {
+        var v: UInt64 = 0
+        Scanner(string: hex.trimmingCharacters(in: CharacterSet(charactersIn: "#"))).scanHexInt64(&v)
+        let c = NSColor(srgbRed: CGFloat((v >> 16) & 0xFF) / 255, green: CGFloat((v >> 8) & 0xFF) / 255,
+                        blue: CGFloat(v & 0xFF) / 255, alpha: 1)
+        guard shade > 0 else { self.init(nsColor: c); return }
+        var h: CGFloat = 0, sat: CGFloat = 0, b: CGFloat = 0, a: CGFloat = 0
+        c.usingColorSpace(.sRGB)?.getHue(&h, saturation: &sat, brightness: &b, alpha: &a)
+        self.init(hue: (h + 0.12 * Double(shade) + 0.05).truncatingRemainder(dividingBy: 1), saturation: max(sat, 0.6), brightness: max(b, 0.75))
+    }
+
+    var hex: String {
+        let c = NSColor(self).usingColorSpace(.sRGB) ?? .gray
+        return String(format: "#%02X%02X%02X", Int(c.redComponent * 255), Int(c.greenComponent * 255), Int(c.blueComponent * 255))
     }
 }
 
@@ -38,6 +50,7 @@ struct ChartScreen: View {
     @State private var error: String?
     @State private var hover: Int?
     @AppStorage("showContext") private var showContext = false
+    @AppStorage("inspectorTab") private var inspectorTab = "context"
     @State private var scrollX = 0
     @State private var visible = 150
     @State private var zoomBase: Int?
@@ -70,7 +83,19 @@ struct ChartScreen: View {
             }
         }
         .inspector(isPresented: $showContext) {
-            ContextPanel(instrument: instrument).inspectorColumnWidth(min: 260, ideal: 300, max: 400)
+            VStack(spacing: 0) {
+                Picker("", selection: $inspectorTab) {
+                    Text("Context").tag("context")
+                    Text("Indicators").tag("indicators")
+                }
+                .pickerStyle(.segmented).labelsHidden().padding(.horizontal, 14).padding(.top, 10)
+                if inspectorTab == "indicators" {
+                    IndicatorBuilder(instrument: instrument)
+                } else {
+                    ContextPanel(instrument: instrument)
+                }
+            }
+            .inspectorColumnWidth(min: 280, ideal: 320, max: 440)
         }
         .toolbar { toolbar }
         .task(id: LoadKey(instrument: instrument.id, interval: settings.interval)) { await load() }
@@ -185,13 +210,18 @@ struct ChartScreen: View {
             Menu {
                 Toggle("Volume", isOn: $model.data.chart.showVolume)
                 Divider()
-                Toggle("SMA 50", isOn: Binding(get: { settings.sma != nil }, set: { model.data.chart.sma = $0 ? 50 : nil }))
-                Toggle("EMA 20", isOn: Binding(get: { settings.ema != nil }, set: { model.data.chart.ema = $0 ? 20 : nil }))
-                Toggle("Bollinger Bands (20, 2)", isOn: $model.data.chart.bollinger)
-                Toggle("VWAP", isOn: $model.data.chart.vwap)
+                ForEach($model.data.chart.specs) { $spec in Toggle(spec.label, isOn: $spec.visible) }
                 Divider()
-                Toggle("RSI (14)", isOn: $model.data.chart.rsi)
-                Toggle("MACD (12, 26, 9)", isOn: $model.data.chart.macd)
+                Menu("Add") {
+                    ForEach(IndicatorKind.allCases) { k in
+                        Button(k.rawValue) {
+                            model.data.chart.specs.append(IndicatorSpec(kind: k))
+                            inspectorTab = "indicators"
+                            showContext = true
+                        }
+                    }
+                }
+                Button("Edit Indicators…") { inspectorTab = "indicators"; showContext = true }
             } label: { Label("Indicators", systemImage: "waveform.path.ecg") }
 
             Menu {
@@ -209,7 +239,7 @@ struct ChartScreen: View {
                 model.editingAlert = AlertRule(instrument: instrument, condition: .priceBelow((p * 0.95).rounded()))
             } label: { Label("Add alert", systemImage: "bell.badge") }
                 .help("Get a notification when a price or indicator condition is met")
-            Button { showContext.toggle() } label: { Label("Context", systemImage: "sidebar.right") }
+            Button { inspectorTab = "context"; showContext.toggle() } label: { Label("Context", systemImage: "sidebar.right") }
                 .help("52-week range, 200-day average and past drawdowns")
         }
     }
@@ -227,8 +257,7 @@ struct ChartScreen: View {
             if settings.showVolume, computed.bars.contains(where: { $0.volume != nil }) {
                 volumeChart.frame(height: 80)
             }
-            if settings.rsi { rsiChart.frame(height: 110) }
-            if settings.macd, let m = computed.macd { macdChart(m).frame(height: 120) }
+            ForEach(computed.panes) { o in indicatorPane(o).frame(height: 110) }
         }
         .padding(.horizontal, 10).padding(.bottom, 8)
         .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { paneWidth = $0 }
@@ -250,8 +279,11 @@ struct ChartScreen: View {
         for i in r {
             let b = computed.bars[i]
             lo = min(lo, b.low); hi = max(hi, b.high)
-            if let u = computed.bands?.upper[i] { hi = max(hi, u) }
-            if let l = computed.bands?.lower[i] { lo = min(lo, l) }
+            for o in computed.overlays {
+                for l in o.lines where l.values.indices.contains(i) {
+                    if let v = l.values[i] { lo = min(lo, v); hi = max(hi, v) }
+                }
+            }
         }
         guard lo.isFinite, hi.isFinite else { return 0...1 }
         let pad = max((hi - lo) * 0.05, hi * 0.001)
@@ -283,14 +315,7 @@ struct ChartScreen: View {
                         .foregroundStyle(Color.accentColor)
                 }
             }
-            overlay(computed.sma, "SMA", .orange)
-            overlay(computed.ema, "EMA", .purple)
-            overlay(computed.vwap, "VWAP", .teal)
-            if let bb = computed.bands {
-                overlay(bb.upper, "BB upper", .gray)
-                overlay(bb.middle, "BB mid", .gray.opacity(0.6))
-                overlay(bb.lower, "BB lower", .gray)
-            }
+            ForEach(computed.overlays) { o in indicatorLines(o) }
             if let h = hover { RuleMark(x: .value("Bar", h)).foregroundStyle(.secondary.opacity(0.5)) }
             if let last = bars.last {
                 RuleMark(y: .value("Last", last.close))
@@ -299,6 +324,7 @@ struct ChartScreen: View {
             }
         }
         .chartYScale(domain: priceDomain)
+        .overlay(alignment: .topLeading) { legend(computed.overlays) }
         .modifier(SharedX(model: self))
     }
 
@@ -309,11 +335,74 @@ struct ChartScreen: View {
     }
 
     @ChartContentBuilder
-    func overlay(_ values: [Double?], _ name: String, _ color: Color) -> some ChartContent {
+    func overlay(_ values: [Double?], _ series: String, _ color: Color, width: Double = 1.3, dashed: Bool = false) -> some ChartContent {
         ForEach(Array(domainRangeExtended.filter { values.indices.contains($0) && values[$0] != nil }), id: \.self) { i in
-            LineMark(x: .value("Bar", i), y: .value(name, values[i]!), series: .value("S", name))
-                .foregroundStyle(color).lineStyle(StrokeStyle(lineWidth: 1.3))
+            LineMark(x: .value("Bar", i), y: .value("Value", values[i]!), series: .value("S", series))
+                .foregroundStyle(color).lineStyle(StrokeStyle(lineWidth: width, dash: dashed ? [4, 3] : []))
         }
+    }
+
+    @ChartContentBuilder
+    func indicatorLines(_ o: IndicatorOutput) -> some ChartContent {
+        ForEach(Array(o.lines.enumerated()), id: \.offset) { k, l in
+            let color = Color(hex: o.spec.color, shade: l.shade)
+            switch l.style {
+            case .histogram:
+                ForEach(Array(domainRangeExtended.filter { l.values.indices.contains($0) && l.values[$0] != nil }), id: \.self) { i in
+                    RectangleMark(x: .value("Bar", i), yStart: .value("Zero", 0.0), yEnd: .value("Value", l.values[i]!), width: .fixed(barWidth * 0.85))
+                        .foregroundStyle((l.values[i]! >= 0 ? Color.green : Color.red).opacity(0.45))
+                }
+            case .faint:
+                overlay(l.values, "\(o.id)-\(k)", color.opacity(0.6), width: o.spec.lineWidth, dashed: true)
+            case .line:
+                overlay(l.values, "\(o.id)-\(k)", color, width: o.spec.lineWidth)
+            }
+        }
+    }
+
+    func value(_ l: IndicatorLine) -> String {
+        let i = hover ?? l.values.count - 1
+        let v = l.values.indices.contains(i) ? l.values[i] : nil
+        return v.map { Fmt.price($0) } ?? "—"
+    }
+
+    func legend(_ outs: [IndicatorOutput]) -> some View {
+        VStack(alignment: .leading, spacing: 1) {
+            ForEach(outs) { o in
+                HStack(spacing: 6) {
+                    Text(o.spec.label).foregroundStyle(Color(hex: o.spec.color))
+                    Text(o.lines.filter { $0.style != .faint }.map(value).joined(separator: "  ")).foregroundStyle(.secondary)
+                }
+            }
+        }
+        .font(.caption.monospacedDigit()).padding(4)
+        .allowsHitTesting(false)
+    }
+
+    func indicatorPane(_ o: IndicatorOutput) -> some View {
+        let vals = domainRange.flatMap { i in o.lines.compactMap { $0.values.indices.contains(i) ? $0.values[i] : nil } } + o.spec.levels
+        let lo = vals.min() ?? 0, hi = vals.max() ?? 1
+        let pad = max((hi - lo) * 0.08, 1e-9)
+        let domain = o.fixedRange ?? ((lo - pad)...(hi + pad))
+        return Chart {
+            ForEach(o.spec.levels, id: \.self) { lv in
+                RuleMark(y: .value("Level", lv)).foregroundStyle(.secondary.opacity(0.5)).lineStyle(StrokeStyle(lineWidth: 1, dash: [4, 3]))
+            }
+            indicatorLines(o)
+            if let h = hover { RuleMark(x: .value("Bar", h)).foregroundStyle(.secondary.opacity(0.5)) }
+        }
+        .chartYScale(domain: domain)
+        .chartYAxis { AxisMarks(position: .trailing, values: .automatic(desiredCount: 3)) }
+        .overlay(alignment: .topLeading) {
+            HStack(spacing: 6) {
+                Text(o.spec.label).foregroundStyle(Color(hex: o.spec.color))
+                ForEach(Array(o.lines.enumerated()), id: \.offset) { k, l in
+                    Text(value(l)).foregroundStyle(l.style == .histogram ? Color.secondary : Color(hex: o.spec.color, shade: l.shade))
+                }
+            }
+            .font(.caption.monospacedDigit()).padding(4)
+        }
+        .modifier(SharedX(model: self, labels: false))
     }
 
     var volumeChart: some View {
@@ -335,47 +424,9 @@ struct ChartScreen: View {
         .modifier(SharedX(model: self, labels: false))
     }
 
-    var rsiChart: some View {
-        Chart {
-            RuleMark(y: .value("70", 70)).foregroundStyle(.red.opacity(0.4)).lineStyle(StrokeStyle(lineWidth: 1, dash: [4, 3]))
-            RuleMark(y: .value("30", 30)).foregroundStyle(.green.opacity(0.4)).lineStyle(StrokeStyle(lineWidth: 1, dash: [4, 3]))
-            overlay(computed.rsi, "RSI", .indigo)
-            if let h = hover { RuleMark(x: .value("Bar", h)).foregroundStyle(.secondary.opacity(0.5)) }
-        }
-        .chartYScale(domain: 0...100)
-        .chartYAxis { AxisMarks(position: .trailing, values: [30, 50, 70]) }
-        .overlay(alignment: .topLeading) { paneLabel("RSI 14", computed.rsi) }
-        .modifier(SharedX(model: self, labels: false))
-    }
-
-    func macdChart(_ m: Indicators.MACD) -> some View {
-        let vals = domainRange.flatMap { [m.macd[$0], m.signal[$0], m.histogram[$0]] }.compactMap { $0 }
-        let a = max(vals.map(abs).max() ?? 1, 1e-9) * 1.1
-        return Chart {
-            ForEach(Array(domainRangeExtended.filter { m.histogram[$0] != nil }), id: \.self) { i in
-                RectangleMark(x: .value("Bar", i), yStart: .value("Zero", 0.0), yEnd: .value("Hist", m.histogram[i]!), width: .fixed(barWidth * 0.85))
-                    .foregroundStyle((m.histogram[i]! >= 0 ? Color.green : Color.red).opacity(0.45))
-            }
-            overlay(m.macd, "MACD", .blue)
-            overlay(m.signal, "Signal", .orange)
-            if let h = hover { RuleMark(x: .value("Bar", h)).foregroundStyle(.secondary.opacity(0.5)) }
-        }
-        .chartYScale(domain: -a...a)
-        .chartYAxis { AxisMarks(position: .trailing, values: .automatic(desiredCount: 3)) }
-        .overlay(alignment: .topLeading) { paneLabel("MACD 12 26 9", m.macd) }
-        .modifier(SharedX(model: self, labels: false))
-    }
-
     func compact(_ v: Double?) -> String {
         guard let v else { return "" }
         return v.formatted(.number.notation(.compactName))
-    }
-
-    func paneLabel(_ name: String, _ values: [Double?]) -> some View {
-        let i = hover ?? values.count - 1
-        let v = values.indices.contains(i) ? values[i] : nil
-        return Text("\(name)  \(v.map { $0.formatted(.number.precision(.fractionLength(2))) } ?? "—")")
-            .font(.caption.monospacedDigit()).foregroundStyle(.secondary).padding(4)
     }
 
     func dateLabel(_ d: Date, long: Bool = false) -> String {

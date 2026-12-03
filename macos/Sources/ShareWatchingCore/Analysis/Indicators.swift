@@ -116,4 +116,68 @@ public enum Indicators {
         }
         return out
     }
+
+    /// Linearly weighted moving average (newest weight n).
+    public static func wma(_ x: [Double], _ n: Int) -> [Double?] {
+        guard n > 0 else { return x.map { _ in nil } }
+        let denom = Double(n * (n + 1) / 2)
+        return x.indices.map { i in
+            guard i >= n - 1 else { return nil }
+            var s = 0.0
+            for k in 0..<n { s += x[i - k] * Double(n - k) }
+            return s / denom
+        }
+    }
+
+    /// Hull moving average: WMA(2·WMA(n/2) − WMA(n), √n).
+    public static func hma(_ x: [Double], _ n: Int) -> [Double?] {
+        let half = wma(x, max(1, n / 2)), full = wma(x, n)
+        let diff: [Double?] = zip(half, full).map { a, b in a.flatMap { a in b.map { 2 * a - $0 } } }
+        return applyDefined(diff) { wma($0, max(1, Int(Double(n).squareRoot().rounded()))) }
+    }
+
+    /// Runs `f` on the defined tail of `x` (indicators of indicators) and puts the result back in place.
+    public static func applyDefined(_ x: [Double?], _ f: ([Double]) -> [Double?]) -> [Double?] {
+        let first = x.firstIndex { $0 != nil } ?? x.count
+        let inner = f(x[first...].map { $0 ?? .nan })
+        var out = [Double?](repeating: nil, count: x.count)
+        for (k, v) in inner.enumerated() { out[first + k] = v.flatMap { $0.isNaN ? nil : $0 } }
+        return out
+    }
+
+    /// Highest high and lowest low of the last n bars.
+    public static func donchian(_ bars: [Bar], _ n: Int) -> Bands {
+        var up = [Double?](repeating: nil, count: bars.count), lo = up, mid = up
+        for i in bars.indices where i >= n - 1 {
+            let w = bars[(i - n + 1)...i]
+            let h = w.map(\.high).max()!, l = w.map(\.low).min()!
+            up[i] = h; lo[i] = l; mid[i] = (h + l) / 2
+        }
+        return Bands(middle: mid, upper: up, lower: lo)
+    }
+
+    /// Stochastic oscillator: %K (smoothed by `smoothK`) and %D (SMA of %K).
+    public static func stochastic(_ bars: [Bar], _ n: Int = 14, smoothK: Int = 3, d: Int = 3) -> (k: [Double?], d: [Double?]) {
+        var raw = [Double?](repeating: nil, count: bars.count)
+        for i in bars.indices where i >= n - 1 {
+            let w = bars[(i - n + 1)...i]
+            let h = w.map(\.high).max()!, l = w.map(\.low).min()!
+            raw[i] = h > l ? (bars[i].close - l) / (h - l) * 100 : 50
+        }
+        let k = smoothK > 1 ? applyDefined(raw) { sma($0, smoothK) } : raw
+        return (k, applyDefined(k) { sma($0, d) })
+    }
+
+    /// Percent change over n bars.
+    public static func rateOfChange(_ x: [Double], _ n: Int) -> [Double?] {
+        x.indices.map { i in i >= n && x[i - n] != 0 ? (x[i] / x[i - n] - 1) * 100 : nil }
+    }
+
+    /// Percent below the highest close of the last n bars (0 at a new high).
+    public static func fromHigh(_ x: [Double], _ n: Int) -> [Double?] {
+        x.indices.map { i in
+            let h = x[max(0, i - n + 1)...i].max()!
+            return h > 0 ? (x[i] / h - 1) * 100 : nil
+        }
+    }
 }
