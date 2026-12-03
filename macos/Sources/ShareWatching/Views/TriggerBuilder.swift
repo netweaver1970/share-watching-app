@@ -140,60 +140,15 @@ struct TriggerEditor: View {
     @Binding var rule: TriggerRule
     let specs: [IndicatorSpec]
 
-    /// Operands as picker tags: "p:<source>", "l:<uuid>:<index>", "v".
-    func tag(_ o: TriggerOperand) -> String {
-        switch o {
-        case .price(let s): "p:\(s.rawValue)"
-        case .line(let id, let i): "l:\(id.uuidString):\(i)"
-        case .value: "v"
-        }
-    }
-
-    func operand(_ t: String, current: TriggerOperand) -> TriggerOperand {
-        let p = t.split(separator: ":", maxSplits: 2).map(String.init)
-        switch p.first {
-        case "p": return .price(PriceSource(rawValue: p[1]) ?? .close)
-        case "l": return .line(spec: UUID(uuidString: p[1]) ?? UUID(), index: Int(p[2]) ?? 0)
-        default:
-            if case .value = current { return current }
-            return .value(0)
-        }
-    }
-
-    @ViewBuilder func options(allowValue: Bool) -> some View {
-        ForEach([PriceSource.close, .high, .low], id: \.self) { s in
-            Text(s == .close ? "Price (close)" : "Price " + s.rawValue.lowercased()).tag("p:\(s.rawValue)")
-        }
-        ForEach(specs) { s in
-            ForEach(Array(s.lineNames.enumerated()), id: \.offset) { i, n in
-                Text(s.lineNames.count > 1 ? "\(s.label): \(n)" : s.label).tag("l:\(s.id.uuidString):\(i)")
-            }
-        }
-        if allowValue { Text("A value").tag("v") }
-    }
-
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
             TextField("Name", text: $rule.name, prompt: Text(TriggerRule(a: rule.a, op: rule.op, b: rule.b, b2: rule.b2).title(specs: specs)))
-            Picker("When", selection: Binding(get: { tag(rule.a) }, set: { rule.a = operand($0, current: rule.a) })) {
-                options(allowValue: false)
-            }
+            OperandPicker(title: "When", operand: $rule.a, specs: specs, allowValue: false)
             Picker("", selection: $rule.op) { ForEach(TriggerOp.allCases) { Text($0.rawValue).tag($0) } }
                 .labelsHidden()
-            Picker(rule.op.isRange ? "From" : "Than", selection: Binding(get: { tag(rule.b) }, set: { rule.b = operand($0, current: rule.b) })) {
-                options(allowValue: true)
-            }
-            if case .value(let v) = rule.b {
-                TextField("Value", value: Binding(get: { v }, set: { rule.b = .value($0) }), format: .number)
-            }
+            OperandPicker(title: rule.op.isRange ? "From" : "Than", operand: $rule.b, specs: specs)
             if rule.op.isRange {
-                let b2 = rule.b2 ?? .value(0)
-                Picker("To", selection: Binding(get: { tag(b2) }, set: { rule.b2 = operand($0, current: b2) })) {
-                    options(allowValue: true)
-                }
-                if case .value(let v) = b2 {
-                    TextField("Value", value: Binding(get: { v }, set: { rule.b2 = .value($0) }), format: .number)
-                }
+                OperandPicker(title: "To", operand: Binding(get: { rule.b2 ?? .value(0) }, set: { rule.b2 = $0 }), specs: specs)
             }
             if rule.op.isCross == false {
                 Text("Marks the first bar of each stretch where it holds.").font(.caption).foregroundStyle(.secondary)
@@ -307,5 +262,54 @@ struct Scorecard: View {
         if edges.allSatisfy({ $0 > 0 }) { return "After these signals the price did better than on an average day, at every horizon. Check it on other ETFs and periods before relying on it." }
         if edges.allSatisfy({ $0 < 0 }) { return "After these signals the price did worse than on an average day: waiting for this signal would have cost return." }
         return "Mixed: better at some horizons, worse at others. No consistent edge."
+    }
+}
+
+/// Chooses the price, a line of one of the chart's indicators, or a typed value.
+struct OperandPicker: View {
+    let title: String
+    @Binding var operand: TriggerOperand
+    let specs: [IndicatorSpec]
+    var allowValue = true
+
+    /// Operands as picker tags: "p:<source>", "l:<uuid>:<index>", "v".
+    func tag(_ o: TriggerOperand) -> String {
+        switch o {
+        case .price(let s): "p:\(s.rawValue)"
+        case .line(let id, let i): "l:\(id.uuidString):\(i)"
+        case .value: "v"
+        }
+    }
+
+    func operand(_ t: String, current: TriggerOperand) -> TriggerOperand {
+        let p = t.split(separator: ":", maxSplits: 2).map(String.init)
+        switch p.first {
+        case "p": return .price(PriceSource(rawValue: p[1]) ?? .close)
+        case "l": return .line(spec: UUID(uuidString: p[1]) ?? UUID(), index: Int(p[2]) ?? 0)
+        default:
+            if case .value = current { return current }
+            return .value(0)
+        }
+    }
+
+    @ViewBuilder func options(allowValue: Bool) -> some View {
+        ForEach([PriceSource.close, .high, .low], id: \.self) { s in
+            Text(s == .close ? "Price (close)" : "Price " + s.rawValue.lowercased()).tag("p:\(s.rawValue)")
+        }
+        ForEach(specs) { s in
+            ForEach(Array(s.lineNames.enumerated()), id: \.offset) { i, n in
+                Text(s.lineNames.count > 1 ? "\(s.label): \(n)" : s.label).tag("l:\(s.id.uuidString):\(i)")
+            }
+        }
+        if allowValue { Text("A value").tag("v") }
+    }
+
+    var body: some View {
+        Picker(title, selection: Binding(get: { tag(operand) }, set: { operand = self.operand($0, current: operand) })) {
+            options(allowValue: allowValue)
+        }
+        if case .value(let v) = operand {
+            TextField("Value", value: Binding(get: { v }, set: { operand = .value($0) }), format: .number)
+        }
     }
 }

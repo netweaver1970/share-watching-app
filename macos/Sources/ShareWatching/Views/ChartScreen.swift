@@ -19,6 +19,15 @@ struct Computed {
     /// Every indicator, hidden ones too: triggers may use them.
     var allOutputs: [UUID: IndicatorOutput] = [:]
     var triggers: [TriggerResult] = []
+    var fills: [FillData] = []
+
+    /// A fill's two series; `pane` is the indicator whose pane it belongs in (nil = price chart).
+    struct FillData: Identifiable {
+        var spec: IndicatorSpec
+        var a: [Double?], b: [Double?]
+        var pane: UUID?
+        var id: UUID { spec.id }
+    }
 
     init() {}
 
@@ -39,6 +48,27 @@ struct Computed {
         allOutputs = Dictionary(uniqueKeysWithValues: all.map { ($0.id, $0) })
         outputs = all.filter(\.spec.visible)
         triggers = s.triggerRules.filter(\.enabled).map { TriggerEngine.evaluate($0, bars: base, outputs: allOutputs) }
+        let specs = s.specs
+        fills = outputs.compactMap { o in
+            guard o.spec.kind == .fill, let f = o.spec.fill else { return nil }
+            func paneOf(_ x: TriggerOperand) -> UUID?? {
+                guard case .line(let id, _) = x else { return .some(nil) }  // price or value: any pane
+                guard let sp = specs.first(where: { $0.id == id }) else { return nil }
+                return .some(sp.kind.overlay ? nil : sp.id)
+            }
+            guard let pa = paneOf(f.a), let pb = paneOf(f.b) else { return nil }
+            // Both ends must share a pane; a value goes with either.
+            let pane: UUID?
+            switch (f.a, f.b) {
+            case (.value, _): pane = pb
+            case (_, .value): pane = pa
+            default:
+                guard pa == pb else { return nil }
+                pane = pa
+            }
+            return FillData(spec: o.spec, a: TriggerEngine.values(f.a, bars: base, outputs: allOutputs),
+                            b: TriggerEngine.values(f.b, bars: base, outputs: allOutputs), pane: pane)
+        }
     }
 
     var overlays: [IndicatorOutput] { outputs.filter { $0.spec.kind.overlay } }
@@ -348,6 +378,8 @@ struct ChartScreen: View {
                 barMarks(i)
             }
             ForEach(computed.triggers.filter(\.rule.background), id: \.rule.id) { t in triggerBands(t) }
+            ForEach(computed.fills.filter { $0.pane == nil }) { f in fillMarks(f) }
+            ForEach(computed.overlays.filter { $0.spec.kind == .volumeProfile }) { o in volumeProfile(o.spec) }
             ForEach(computed.overlays) { o in indicatorLines(o) }
             ForEach(computed.triggers, id: \.rule.id) { t in triggerMarkers(t) }
             if let h = hover { RuleMark(x: .value("Bar", h)).foregroundStyle(.secondary.opacity(0.5)) }
@@ -495,6 +527,42 @@ struct ChartScreen: View {
                 overlay(l.values, "\(o.id)-\(k)", color.opacity(0.6), width: o.spec.lineWidth, dashed: true)
             case .line:
                 overlay(l.values, "\(o.id)-\(k)", color, width: o.spec.lineWidth)
+            case .marker:
+                ForEach(Array(domainRangeExtended.filter { l.values.indices.contains($0) && l.values[$0] != nil }), id: \.self) { i in
+                    PointMark(x: .value("Bar", i), y: .value("Value", l.values[i]!))
+                        .symbol {
+                            Image(systemName: k == 1 ? "arrowtriangle.up.fill" : "arrowtriangle.down.fill")
+                                .font(.system(size: 9)).foregroundStyle(k == 1 ? Color.green : Color.red)
+                        }
+                }
+            }
+        }
+    }
+
+    /// Shading between a fill's two series, per bar: one colour where A is above B, another below.
+    @ChartContentBuilder
+    func fillMarks(_ f: Computed.FillData) -> some ChartContent {
+        let fs = f.spec.fill ?? FillSpec(a: .price(.close), b: .price(.close))
+        ForEach(Array(domainRangeExtended.filter { f.a.indices.contains($0) && f.b.indices.contains($0) && f.a[$0] != nil && f.b[$0] != nil }), id: \.self) { i in
+            let a = f.a[i]!, b = f.b[i]!
+            RectangleMark(x: .value("Bar", i), yStart: .value("A", a), yEnd: .value("B", b), width: .fixed(barWidth / 0.72 + 0.5))
+                .foregroundStyle(Color(hex: a >= b ? fs.aboveColor : fs.belowColor).opacity(fs.opacity))
+        }
+    }
+
+    /// Volume per price over the bars on screen, as bars from the right edge (the longest one,
+    /// the point of control, a little stronger).
+    @ChartContentBuilder
+    func volumeProfile(_ spec: IndicatorSpec) -> some ChartContent {
+        let r = domainRange
+        let prof = Indicators.volumeProfile(Array(computed.bars[r]), rows: max(4, spec.length))
+        if let prof, let maxV = prof.volume.max(), maxV > 0 {
+            let span = Double(r.count) * 0.25
+            let poc = prof.volume.firstIndex(of: maxV) ?? 0
+            ForEach(Array(prof.volume.enumerated().filter { $0.element > 0 }), id: \.offset) { k, v in
+                RectangleMark(xStart: .value("Bar", r.upperBound - max(1, Int((span * v / maxV).rounded()))), xEnd: .value("Bar", r.upperBound),
+                              yStart: .value("Low", prof.low + Double(k) * prof.step), yEnd: .value("High", prof.low + Double(k + 1) * prof.step * 0.96))
+                    .foregroundStyle(Color(hex: spec.color).opacity(k == poc ? 0.45 : 0.22))
             }
         }
     }
@@ -548,6 +616,7 @@ struct ChartScreen: View {
         let pad = max((hi - lo) * 0.08, abs(hi) * 0.01, 1e-6)
         let domain = o.fixedRange ?? ((lo - pad)...(hi + pad))
         return Chart {
+            ForEach(computed.fills.filter { $0.pane == o.spec.id }) { f in fillMarks(f) }
             ForEach(o.spec.levels, id: \.self) { lv in
                 RuleMark(y: .value("Level", lv)).foregroundStyle(.secondary.opacity(0.5)).lineStyle(StrokeStyle(lineWidth: 1, dash: [4, 3]))
             }

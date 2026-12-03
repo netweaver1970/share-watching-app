@@ -117,6 +117,92 @@ public enum Indicators {
         return out
     }
 
+    /// Volume-weighted moving average: Σ(price·volume) / Σvolume over n bars (bars without volume count as 0).
+    public static func vwma(_ x: [Double], _ volume: [Double?], _ n: Int) -> [Double?] {
+        guard n > 0 else { return x.map { _ in nil } }
+        var out = [Double?](repeating: nil, count: x.count)
+        var pv = 0.0, v = 0.0
+        for i in x.indices {
+            let vi = volume[i] ?? 0
+            pv += x[i] * vi; v += vi
+            if i >= n { let vo = volume[i - n] ?? 0; pv -= x[i - n] * vo; v -= vo }
+            if i >= n - 1 { out[i] = v > 1e-12 ? pv / v : nil }
+        }
+        return out
+    }
+
+    /// VWAP restarting at each period, with bands of `bands` volume-weighted standard deviations.
+    public static func vwap(_ bars: [Bar], anchor: PeriodAnchor, bands: Double, calendar: Calendar = .utcGregorian)
+        -> (vwap: [Double?], upper: [Double?], lower: [Double?]) {
+        var mid = [Double?](), up = [Double?](), lo = [Double?]()
+        var pv = 0.0, p2v = 0.0, vol = 0.0
+        var period: Date?
+        for b in bars {
+            let p = anchor.start(b.time, calendar: calendar)
+            if p != period { period = p; pv = 0; p2v = 0; vol = 0 }
+            if let v = b.volume, v > 0 {
+                let tp = (b.high + b.low + b.close) / 3
+                pv += tp * v; p2v += tp * tp * v; vol += v
+            }
+            guard vol > 0 else { mid.append(nil); up.append(nil); lo.append(nil); continue }
+            let m = pv / vol
+            let sd = max(0, p2v / vol - m * m).squareRoot()
+            mid.append(m)
+            up.append(bands > 0 ? m + bands * sd : nil)
+            lo.append(bands > 0 ? m - bands * sd : nil)
+        }
+        return (mid, up, lo)
+    }
+
+    /// The open of the period each bar falls in.
+    public static func periodOpen(_ bars: [Bar], anchor: PeriodAnchor, calendar: Calendar = .utcGregorian) -> [Double?] {
+        var out = [Double?](), period: Date?, open: Double?
+        for (i, b) in bars.enumerated() {
+            let p = anchor.start(b.time, calendar: calendar)
+            if i == 0 || p != period { period = p; open = b.open }
+            out.append(open)
+        }
+        return out
+    }
+
+    /// Divergences between price and an oscillator at swing lows/highs (a low/high with `pivot`
+    /// bars on each side). Each is marked at the bar it is confirmed (`pivot` bars after the
+    /// swing), with the oscillator's value at the swing, so nothing uses bars not yet seen.
+    public static func divergences(price bars: [Bar], oscillator o: [Double?], pivot k: Int, lookBack: Int)
+        -> (bullish: [Double?], bearish: [Double?]) {
+        var bull = [Double?](repeating: nil, count: bars.count), bear = bull
+        var lastLow: Int?, lastHigh: Int?
+        guard bars.count > 2 * k else { return (bull, bear) }
+        for i in k..<(bars.count - k) {
+            let w = bars[(i - k)...(i + k)]
+            let confirm = i + k
+            if bars[i].low == w.map(\.low).min(), let oi = o[i] {
+                if let j = lastLow, i - j <= lookBack, let oj = o[j], bars[i].low < bars[j].low, oi > oj { bull[confirm] = oi }
+                lastLow = i
+            }
+            if bars[i].high == w.map(\.high).max(), let oi = o[i] {
+                if let j = lastHigh, i - j <= lookBack, let oj = o[j], bars[i].high > bars[j].high, oi < oj { bear[confirm] = oi }
+                lastHigh = i
+            }
+        }
+        return (bull, bear)
+    }
+
+    /// Volume per price row over `bars`: `rows` equal slices of their low–high range, each bar's
+    /// volume spread over the rows it spans.
+    public static func volumeProfile(_ bars: [Bar], rows: Int) -> (low: Double, step: Double, volume: [Double])? {
+        guard rows > 0, let lo = bars.map(\.low).min(), let hi = bars.map(\.high).max(), hi > lo else { return nil }
+        let step = (hi - lo) / Double(rows)
+        var v = [Double](repeating: 0, count: rows)
+        for b in bars {
+            guard let vol = b.volume, vol > 0 else { continue }
+            let a = min(rows - 1, max(0, Int((b.low - lo) / step))), z = min(rows - 1, max(0, Int((b.high - lo) / step)))
+            let share = vol / Double(z - a + 1)
+            for r in a...z { v[r] += share }
+        }
+        return (lo, step, v)
+    }
+
     /// Linearly weighted moving average (newest weight n).
     public static func wma(_ x: [Double], _ n: Int) -> [Double?] {
         guard n > 0 else { return x.map { _ in nil } }

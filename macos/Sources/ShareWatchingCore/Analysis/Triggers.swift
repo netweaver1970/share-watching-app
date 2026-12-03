@@ -98,7 +98,7 @@ public struct TriggerResult: Sendable {
 }
 
 public enum TriggerEngine {
-    static func values(_ o: TriggerOperand, bars: [Bar], outputs: [UUID: IndicatorOutput]) -> [Double?] {
+    public static func values(_ o: TriggerOperand, bars: [Bar], outputs: [UUID: IndicatorOutput]) -> [Double?] {
         switch o {
         case .price(let s): return s.values(bars).map { Optional($0) }
         case .value(let v): return Array(repeating: v, count: bars.count)

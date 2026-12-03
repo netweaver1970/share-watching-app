@@ -240,7 +240,9 @@ public struct IndicatorAlert: Codable, Hashable, Sendable {
     /// A sensible first rule for an indicator.
     public static func suggested(for s: IndicatorSpec) -> IndicatorAlert {
         switch s.kind {
-        case .movingAverage, .vwap: IndicatorAlert(spec: s, subject: .price, above: false, target: .line(0))
+        case .movingAverage, .vwap, .volumeProfile, .fill: IndicatorAlert(spec: s, subject: .price, above: false, target: .line(0))
+        case .periodOpen: IndicatorAlert(spec: s, subject: .price, above: true, target: .line(0))
+        case .rsiDivergence: IndicatorAlert(spec: s, subject: .line(0), above: false, target: .value(30))
         case .bollinger: IndicatorAlert(spec: s, subject: .price, above: false, target: .line(2))
         case .donchian: IndicatorAlert(spec: s, subject: .price, above: true, target: .line(0))
         case .rsi, .stochastic, .fromHigh: IndicatorAlert(spec: s, subject: .line(0), above: false, target: .value(s.levels.first ?? 30))

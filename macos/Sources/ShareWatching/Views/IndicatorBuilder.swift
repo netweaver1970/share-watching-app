@@ -67,6 +67,13 @@ struct IndicatorBuilder: View {
         // A second average gets another colour and length, so a crossover pair is one click away.
         let palette = ["#FF9500", "#AF52DE", "#007AFF", "#34C759", "#FF2D55", "#5AC8FA"]
         var s = IndicatorSpec(kind: k)
+        if k == .fill {
+            // Between the first two lines on the price chart, or the price and the first one.
+            let lines = model.data.chart.specs.filter { $0.kind.overlay && !$0.lineNames.isEmpty }
+            let a: TriggerOperand = lines.count > 1 ? .line(spec: lines[0].id, index: 0) : .price(.close)
+            let b: TriggerOperand = lines.count > 1 ? .line(spec: lines[1].id, index: 0) : lines.first.map { .line(spec: $0.id, index: 0) } ?? .value(0)
+            s.fill = FillSpec(a: a, b: b)
+        }
         let same = model.data.chart.specs.filter { $0.kind == k }
         if !same.isEmpty {
             s.color = palette[same.count % palette.count]
@@ -122,6 +129,36 @@ struct SpecEditor: View {
             ForEach(Array(spec.lengthNames.enumerated()), id: \.offset) { k, name in
                 lengthRow(name, k == 0 ? $spec.length : k == 1 ? $spec.length2 : $spec.length3)
             }
+            if spec.usesAnchor {
+                Picker("Restarts each", selection: $spec.anchor) {
+                    if spec.kind == .vwap { Text("Automatic (day intraday, else all history)").tag(PeriodAnchor?.none) }
+                    ForEach(PeriodAnchor.allCases.filter { spec.kind == .vwap || $0 != .all }) { Text($0.rawValue).tag(Optional($0)) }
+                }
+            }
+            if spec.kind == .vwap {
+                HStack {
+                    Text("Bands (σ)")
+                    Spacer()
+                    TextField("", value: Binding(get: { spec.bands ?? 0 }, set: { spec.bands = $0 > 0 ? $0 : nil }), format: .number)
+                        .frame(width: 60).multilineTextAlignment(.trailing)
+                    Stepper("", value: Binding(get: { spec.bands ?? 0 }, set: { spec.bands = $0 > 0 ? $0 : nil }), in: 0...4, step: 0.5).labelsHidden()
+                }
+                Text("0 = no bands. Bands are volume-weighted standard deviations from the VWAP.").font(.caption).foregroundStyle(.secondary)
+            }
+            if spec.kind == .fill {
+                let others = model.data.chart.specs.filter { $0.id != spec.id }
+                let f = Binding(get: { spec.fill ?? FillSpec(a: .price(.close), b: .value(0)) }, set: { spec.fill = $0 })
+                OperandPicker(title: "Between", operand: f.a, specs: others)
+                OperandPicker(title: "And", operand: f.b, specs: others)
+                HStack {
+                    ColorPicker("Above", selection: Binding(get: { Color(hex: f.wrappedValue.aboveColor) }, set: { f.wrappedValue.aboveColor = $0.hex }), supportsOpacity: false)
+                    ColorPicker("Below", selection: Binding(get: { Color(hex: f.wrappedValue.belowColor) }, set: { f.wrappedValue.belowColor = $0.hex }), supportsOpacity: false)
+                    Spacer()
+                    Slider(value: f.opacity, in: 0.05...0.6).frame(width: 80)
+                }
+                Text("Both must be on the price chart, or in the same indicator pane (a value goes with either).")
+                    .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            }
             if spec.kind == .bollinger {
                 HStack {
                     Text("Band width (σ)")
@@ -139,11 +176,13 @@ struct SpecEditor: View {
                 }
                 Text("0 = off: shows the plain line.").font(.caption).foregroundStyle(.secondary)
             }
+            if spec.kind != .fill {
             HStack {
                 ColorPicker("Colour", selection: Binding(get: { Color(hex: spec.color) }, set: { spec.color = $0.hex }), supportsOpacity: false)
                 Spacer()
                 Text("Width")
                 Slider(value: $spec.lineWidth, in: 0.5...4, step: 0.25).frame(width: 90)
+            }
             }
             if !spec.kind.overlay {
                 HStack {
@@ -154,7 +193,7 @@ struct SpecEditor: View {
                 }
                 Text("Dashed reference lines in the pane.").font(.caption).foregroundStyle(.secondary)
             }
-            if let instrument {
+            if let instrument, !spec.lineNames.isEmpty {
                 Divider()
                 Button {
                     model.editingAlert = AlertRule(instrument: instrument, condition: .indicator(IndicatorAlert.suggested(for: spec)))

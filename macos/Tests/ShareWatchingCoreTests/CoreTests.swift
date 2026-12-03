@@ -656,7 +656,7 @@ final class FakeHTTP: @unchecked Sendable {
             #expect(out.lines.count == out.spec.lineNames.count, "\(k)")
             for l in out.lines {
                 #expect(l.values.count == b.count, "\(k) \(l.name)")
-                #expect(l.values.last! != nil, "\(k) \(l.name)")
+                if l.style != .marker { #expect(l.values.last! != nil, "\(k) \(l.name)") }
             }
         }
         let rsi = IndicatorEngine.compute(IndicatorSpec(kind: .rsi, smoothing: 5), bars: b)
@@ -819,5 +819,71 @@ final class FakeHTTP: @unchecked Sendable {
         #expect(TriggerEngine.evaluate(outside, bars: b, outputs: [:]).hits == [3, 5])
         #expect(inside.title(specs: []) == "Price is between 20 and 10")
         #expect(IndicatorAlert(trigger: inside, specs: []) == nil)
+    }
+}
+
+@Suite struct NewIndicatorTests {
+    let day = 86_400.0
+
+    @Test func vwmaWeightsByVolume() {
+        let v = Indicators.vwma([10, 20, 30], [1, 1, 2], 2)
+        #expect(v[0] == nil)
+        #expect(v[1] == 15)
+        #expect(abs(v[2]! - (20 + 60) / 3.0) < 1e-12)
+        // Without volume it is the simple average.
+        #expect(MAType.vwma.apply([1, 2, 3], 2) == Indicators.sma([1, 2, 3], 2))
+    }
+
+    @Test func anchoredVWAPRestartsWithBands() {
+        // 2026-12-01 is a Tuesday; the 7th a Monday (new week).
+        let t0 = TimeFormat.date.parse("2026-12-01")!
+        let bars: [Bar] = (0..<10).map { (i: Int) -> Bar in
+            let p = Double(10 + i)
+            return Bar(time: t0.addingTimeInterval(Double(i) * day), open: 10, high: p, low: p, close: p, volume: 1)
+        }
+        let w = Indicators.vwap(bars, anchor: .week, bands: 1)
+        #expect(w.vwap[5] == 12.5)              // Sunday the 6th: the mean of 10…15
+        #expect(w.vwap[6] == 16)                // Monday the 7th restarts
+        #expect(w.upper[6] == 16 && w.lower[6] == 16)
+        #expect(w.upper[7]! > w.vwap[7]!)
+        let opens = Indicators.periodOpen(bars, anchor: .week)
+        #expect(opens[5] == 10 && opens[6] == 10)  // every bar opens at 10
+        let mo = Indicators.periodOpen(bars.map { var b = $0; b.open = b.close; return b }, anchor: .week)
+        #expect(mo[5] == 10 && mo[6] == 16)
+    }
+
+    @Test func divergenceMarkedWhenConfirmed() {
+        // Two swing lows: the second is lower in price, but the oscillator is higher there.
+        let lows: [Double] = [10, 9, 8, 9, 10, 11, 10, 9, 7, 9, 10, 11]
+        let bars = lows.enumerated().map { i, l in Bar(time: Date(timeIntervalSince1970: Double(i) * day), open: l + 1, high: l + 2, low: l, close: l + 1) }
+        var osc = [Double?](repeating: 50, count: lows.count)
+        osc[2] = 20; osc[8] = 30
+        let d = Indicators.divergences(price: bars, oscillator: osc, pivot: 2, lookBack: 20)
+        #expect(d.bullish.enumerated().compactMap { $0.element == nil ? nil : $0.offset } == [10])
+        #expect(d.bullish[10] == 30)
+        #expect(d.bearish.allSatisfy { $0 == nil })
+    }
+
+    @Test func volumeProfileRows() {
+        let bars = [Bar(time: .now, open: 0, high: 10, low: 0, close: 5, volume: 100),
+                    Bar(time: .now, open: 0, high: 2, low: 0, close: 1, volume: 50)]
+        let p = Indicators.volumeProfile(bars, rows: 5)!
+        #expect(p.step == 2)
+        #expect(p.volume.reduce(0, +) == 150)
+        #expect(p.volume.firstIndex(of: p.volume.max()!) == 0)
+    }
+
+    @Test func newKindsComputeAligned() {
+        let bars = (0..<300).map { i in Bar(time: Date(timeIntervalSince1970: Double(i) * day), open: 100, high: 101 + sin(Double(i) / 7),
+                                            low: 99 + sin(Double(i) / 9), close: 100 + 5 * sin(Double(i) / 8), volume: 1_000) }
+        for k in [IndicatorKind.periodOpen, .volumeProfile, .rsiDivergence, .fill] {
+            let o = IndicatorEngine.compute(IndicatorSpec(kind: k), bars: bars)
+            #expect(o.lines.count == IndicatorSpec(kind: k).lineNames.count)
+            #expect(o.lines.allSatisfy { $0.values.count == bars.count })
+        }
+        var v = IndicatorSpec(kind: .vwap)
+        v.bands = 2
+        #expect(IndicatorEngine.compute(v, bars: bars).lines.count == 3)
+        #expect(v.label == "VWAP ±2σ")
     }
 }
