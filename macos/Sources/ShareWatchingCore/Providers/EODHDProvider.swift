@@ -119,6 +119,23 @@ public struct EODHDProvider: MarketDataProvider {
         }
     }
 
+    /// Splits, e.g. [{"date":"2020-08-31","split":"4.000000/1.000000"}] (one API call).
+    public func splits(for symbol: String, from: Date) async throws -> [StockSplit] {
+        let rows = try await get("splits/\(symbol)", ["from": TimeFormat.date.format(from)])
+        try Self.expectRows(rows)
+        return Self.parseSplits(rows)
+    }
+
+    static func parseSplits(_ json: Any) -> [StockSplit] {
+        (json as? [[String: Any]] ?? []).compactMap { r in
+            guard let d = TimeFormat.date.parse(r["date"]), let text = JSONPath.string(r["split"]) else { return nil }
+            let p = text.split(separator: "/").compactMap { Double($0.trimmingCharacters(in: .whitespaces)) }
+            guard p.count == 2, p[0] > 0, p[1] > 0 else { return nil }
+            func n(_ v: Double) -> String { v.formatted(.number.precision(.fractionLength(0...4)).grouping(.never)) }
+            return StockSplit(date: d, ratio: p[0] / p[1], label: "\(n(p[0]))-for-\(n(p[1]))")
+        }
+    }
+
     /// The account (/user): plan name, allowance and data feeds. It costs no API call.
     public func account() async throws -> [String: Any] {
         try await get("user") as? [String: Any] ?? [:]

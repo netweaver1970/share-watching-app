@@ -1169,3 +1169,58 @@ final class FakeHTTP: @unchecked Sendable {
         #expect(old.planFeatures.isEmpty && old.llm.kind == .anthropic && old.profile.horizonYears == 10)
     }
 }
+
+@Suite struct CashAndSplitTests {
+    let inst = Instrument(symbol: "AAPL.US", currency: "USD", providerID: "e")
+    let lse = Instrument(symbol: "VUSA.LSE", currency: "GBX", providerID: "e")
+    func d(_ s: String) -> Date { TimeFormat.date.parse(s)! }
+
+    @Test func splitKeepsCostAndScalesLots() throws {
+        let txs = [Trade(date: d("2020-01-02"), kind: .buy, instrument: inst, quantity: 10, price: 400, fees: 0),
+                   Trade(date: d("2020-08-31"), kind: .split, instrument: inst, quantity: 4, price: 0),
+                   Trade(date: d("2021-01-04"), kind: .sell, instrument: inst, quantity: 30, price: 130, fees: 0)]
+        let l = try PortfolioMath.ledger(txs, method: .fifo)
+        let p = l.positions[0]
+        #expect(p.quantity == 10 && abs(p.costBasis - 1_000) < 1e-9)  // 40 units at 100, 30 sold
+        #expect(abs(l.sales[0].cost - 3_000) < 1e-9 && abs(l.sales[0].gain - 900) < 1e-9)
+        #expect(l.openLots[inst.id]![0].unitCost == 100)
+        // Without the split, selling 30 is more than held.
+        #expect(throws: PortfolioError.self) { try PortfolioMath.ledger([txs[0], txs[2]], method: .fifo) }
+    }
+
+    @Test func cashLedgerByCurrency() throws {
+        let txs = [Trade(date: d("2026-01-02"), kind: .deposit, instrument: .cash("EUR"), quantity: 1, price: 5_000),
+                   Trade(date: d("2026-01-02"), kind: .deposit, instrument: .cash("USD"), quantity: 1, price: 2_000),
+                   Trade(date: d("2026-01-03"), kind: .buy, instrument: inst, quantity: 5, price: 200, fees: 1),
+                   Trade(date: d("2026-01-04"), kind: .buy, instrument: lse, quantity: 10, price: 9_000, fees: 0),   // 9000p = £90
+                   Trade(date: d("2026-02-01"), kind: .dividend, instrument: inst, quantity: 0, price: 10, fees: 1.5),
+                   Trade(date: d("2026-02-02"), kind: .interest, instrument: .cash("EUR"), quantity: 1, price: 12, fees: 3.6),
+                   Trade(date: d("2026-02-03"), kind: .charge, instrument: .cash("EUR"), quantity: 1, price: 15),
+                   Trade(date: d("2026-02-04"), kind: .withdrawal, instrument: .cash("EUR"), quantity: 1, price: 1_000)]
+        let l = try PortfolioMath.ledger(txs, method: .fifo)
+        #expect(l.hasCashAccount)
+        #expect(abs(l.cash["USD"]! - (2_000 - 1_001 + 8.5)) < 1e-9)
+        #expect(abs(l.cash["GBP"]! - -900) < 1e-9)
+        #expect(abs(l.cash["EUR"]! - (5_000 + 8.4 - 15 - 1_000)) < 1e-9)
+        #expect(abs(l.interest - 8.4) < 1e-9 && l.costs == 15)
+        #expect(l.positions.count == 2 && !l.positions.contains { $0.instrument.isCash })
+        let csv = PortfolioMath.exportCSV(txs)
+        #expect(try PortfolioMath.importCSV(csv).map(\.kind) == txs.sorted { $0.date < $1.date }.map(\.kind))
+    }
+
+    @Test func splitSuggestionsSkipKnownAndEarlier() {
+        let buy = Trade(date: d("2020-01-02"), kind: .buy, instrument: inst, quantity: 10, price: 400)
+        let splits = [StockSplit(date: d("2014-06-09"), ratio: 7, label: "7-for-1"),
+                      StockSplit(date: d("2020-08-31"), ratio: 4, label: "4-for-1")]
+        let s = PortfolioMath.splitSuggestions(splits, instrument: inst, trades: [buy])
+        #expect(s.count == 1 && s[0].quantity == 4 && s[0].kind == .split)
+        #expect(PortfolioMath.splitSuggestions(splits, instrument: inst, trades: [buy] + s).isEmpty)
+        let parsed = EODHDProvider.parseSplits([["date": "2020-08-31", "split": "4.000000/1.000000"], ["date": "2024-01-02", "split": "1/10"]])
+        #expect(parsed.count == 2 && parsed[0].ratio == 4 && parsed[0].label == "4-for-1" && parsed[1].ratio == 0.1)
+    }
+
+    @Test func advisorSeesCash() {
+        let s = AdvisorSnapshot(holdings: [AdvisorHolding(id: "a", symbol: "A", value: 1_000, target: 100)], minOrder: 250, taxYear: 2026, cashBalance: 3_000)
+        #expect(AdvisorRules.suggestions(s, profile: InvestorProfile()).contains { $0.title.contains("cash on the account") })
+    }
+}

@@ -328,7 +328,7 @@ final class AppModel {
 
     func refreshQuotes(force: Bool = false) async {
         var symbols = Set(allItems.map(\.instrument))
-        for t in data.transactions { symbols.insert(t.instrument) }
+        for t in data.transactions where !t.instrument.isCash { symbols.insert(t.instrument) }
         // Streamed symbols come in live; they are polled once for the previous close only.
         symbols = symbols.filter { !(isStreamed($0) && quotes[$0.id] != nil) }
         let byProvider = Dictionary(grouping: symbols, by: \.providerID)
@@ -456,7 +456,7 @@ final class AppModel {
     /// Instruments worth offering in pickers: watchlists and portfolio, without duplicates.
     var knownInstruments: [Instrument] {
         var seen = Set<String>(), out: [Instrument] = []
-        for i in allItems.map(\.instrument) + data.transactions.map(\.instrument) where seen.insert(i.id).inserted { out.append(i) }
+        for i in allItems.map(\.instrument) + data.transactions.map(\.instrument) where !i.isCash && seen.insert(i.id).inserted { out.append(i) }
         return out
     }
 
@@ -592,7 +592,8 @@ extension AppModel {
         return AdvisorSnapshot(date: now, baseCurrency: data.baseCurrency, holdings: holdings, watchlist: watch,
                                minOrder: data.rebalanceMinOrder, broker: planTariff.name,
                                planMonthly: data.plan.flatMap { $0.enabled ? $0.monthly : nil }, planDue: planDue,
-                               planMissedMonths: missed, taxYear: year, taxRate: data.taxRules.rate, taxHeadroom: headroom)
+                               planMissedMonths: missed, taxYear: year, taxRate: data.taxRules.rate, taxHeadroom: headroom,
+                               cashBalance: cashBalances.hasAccount ? cashBalances.base : nil)
     }
 
     func hasLLMKey(_ k: LLMKind) -> Bool {
@@ -761,5 +762,38 @@ extension AppModel {
     func intradayLockNote(_ inst: Instrument) -> String? {
         guard let f = planFeatures(inst.providerID), f.intraday == .no else { return nil }
         return f.intradayNote.isEmpty ? "Your EODHD plan has no intraday prices." : f.intradayNote
+    }
+}
+
+extension AppModel {
+    // MARK: cash and splits
+
+    /// Cash by currency, and in total in the base currency at today's rates (nil: a rate is missing).
+    var cashBalances: (byCurrency: [String: Double], base: Double?, hasAccount: Bool) {
+        guard case .success(let l) = ledger else { return ([:], nil, false) }
+        var total = 0.0
+        var missing = false
+        for (c, v) in l.cash where abs(v) > 0.005 {
+            if let b = convert(v, from: c, to: data.baseCurrency) { total += b } else { missing = true }
+        }
+        return (l.cash.filter { abs($0.value) > 0.005 }, missing ? nil : total, l.hasCashAccount)
+    }
+
+    /// Asks each holding's provider for splits after its first buy (one request per holding).
+    func findSplits() async -> (suggestions: [Trade], errors: [String]) {
+        var out: [Trade] = [], errors: [String] = []
+        let held = Set(data.transactions.filter { $0.kind == .buy && !$0.instrument.isCash }.map(\.instrument))
+        for inst in held.sorted(by: { $0.symbol < $1.symbol }) {
+            guard let p = try? provider(inst.providerID) else { continue }
+            let first = data.transactions.filter { $0.instrument.id == inst.id && $0.kind == .buy }.map(\.date).min() ?? .distantPast
+            do {
+                let splits = try await p.splits(for: inst.symbol, from: first)
+                out += PortfolioMath.splitSuggestions(splits, instrument: inst, trades: data.transactions)
+            } catch ProviderError.unsupported {
+            } catch {
+                errors.append("\(inst.symbol): \(error.localizedDescription)")
+            }
+        }
+        return (out, errors)
     }
 }

@@ -10,7 +10,15 @@ public enum CostMethod: String, Codable, CaseIterable, Identifiable, Sendable {
 public struct Trade: Codable, Hashable, Identifiable, Sendable {
     public enum Kind: String, Codable, CaseIterable, Identifiable, Sendable {
         case buy = "Buy", sell = "Sell", dividend = "Dividend"
+        /// `quantity` is the ratio: new units per old unit (2 for a 2-for-1 split, 0.1 for 1-for-10).
+        case split = "Split"
+        /// Cash: `price` is the amount, in the cash instrument's currency.
+        case deposit = "Deposit", withdrawal = "Withdrawal", interest = "Interest", charge = "Costs"
         public var id: String { rawValue }
+        /// Moves cash only (no instrument).
+        public var isCash: Bool { [.deposit, .withdrawal, .interest, .charge].contains(self) }
+        /// The amount is a total, not a price per unit.
+        public var isAmount: Bool { isCash || self == .dividend }
     }
 
     public var id: UUID
@@ -38,6 +46,15 @@ public struct Trade: Codable, Hashable, Identifiable, Sendable {
         self.fees = fees
         self.note = note
     }
+}
+
+extension Instrument {
+    public static let cashProvider = "cash"
+    /// The pseudo-instrument of a cash account in `currency`.
+    public static func cash(_ currency: String) -> Instrument {
+        Instrument(symbol: "CASH", name: "Cash", currency: currency, providerID: cashProvider)
+    }
+    public var isCash: Bool { providerID == Self.cashProvider }
 }
 
 public struct Position: Identifiable, Hashable, Sendable {
@@ -101,6 +118,13 @@ public struct Ledger: Sendable {
     public var sales: [RealisedSale]
     /// By Instrument.id, oldest first (FIFO) or one merged lot (average cost).
     public var openLots: [String: [Lot]]
+    /// Cash by major currency (deposits, withdrawals, trades, dividends, interest and costs).
+    public var cash: [String: Double] = [:]
+    /// Interest received and costs paid on the cash accounts.
+    public var interest: Double = 0
+    public var costs: Double = 0
+    /// Whether there are deposits or withdrawals (without them the cash balance only mirrors trades).
+    public var hasCashAccount = false
 }
 
 public enum PortfolioMath {
@@ -113,8 +137,25 @@ public enum PortfolioMath {
         var lots: [String: [Lot]] = [:]
         var pos: [String: Position] = [:]
         var sales: [RealisedSale] = []
+        var cash: [String: Double] = [:]
+        var interest = 0.0, costs = 0.0, hasCash = false
         for t in txs.sorted(by: { $0.date < $1.date }) {
             let k = t.instrument.id
+            // Cash in the major unit (pence to pounds); fees are taken in the same currency.
+            let (ccy, factor) = Currencies.major(t.instrument.currency)
+            if t.kind.isCash {
+                switch t.kind {
+                case .deposit: cash[ccy, default: 0] += t.price * factor; hasCash = true
+                case .withdrawal: cash[ccy, default: 0] -= t.price * factor; hasCash = true
+                case .interest:
+                    cash[ccy, default: 0] += (t.price - t.fees) * factor
+                    interest += t.price - t.fees
+                default:
+                    cash[ccy, default: 0] -= (t.price + t.fees) * factor
+                    costs += t.price + t.fees
+                }
+                continue
+            }
             var p = pos[k] ?? Position(instrument: t.instrument, quantity: 0, costBasis: 0, realised: 0)
             switch t.kind {
             case .buy:
@@ -125,6 +166,7 @@ public enum PortfolioMath {
                 if method == .average { lots[k] = [Lot.merge(lots[k]!)] }
                 p.quantity += t.quantity
                 p.costBasis += t.quantity * t.price + t.fees
+                cash[ccy, default: 0] -= (t.quantity * t.price + t.fees) * factor
             case .sell:
                 guard t.quantity <= p.quantity + 1e-9 else { throw PortfolioError.oversold(symbol: t.instrument.symbol, date: t.date) }
                 var cost = 0.0, taxCost = 0.0
@@ -140,6 +182,7 @@ public enum PortfolioMath {
                 }
                 lots[k] = l
                 let proceeds = t.quantity * t.price - t.fees
+                cash[ccy, default: 0] += proceeds * factor
                 p.quantity -= t.quantity
                 p.costBasis = max(0, p.costBasis - cost)
                 if p.quantity <= 1e-12 { p.quantity = 0; p.costBasis = 0 }
@@ -148,11 +191,33 @@ public enum PortfolioMath {
                                           proceeds: proceeds, cost: cost, taxCost: taxCost))
             case .dividend:
                 p.realised += t.price - t.fees
+                cash[ccy, default: 0] += (t.price - t.fees) * factor
+            case .split:
+                // More (or fewer) units for the same cost: lots keep their total cost and date.
+                let r = t.quantity
+                guard r > 0, r.isFinite else { continue }
+                lots[k] = lots[k]?.map { Lot(date: $0.date, quantity: $0.quantity * r, unitCost: $0.unitCost / r, unitTaxCost: $0.unitTaxCost / r) }
+                p.quantity *= r
+            case .deposit, .withdrawal, .interest, .charge:
+                break
             }
             pos[k] = p
         }
         return Ledger(positions: pos.values.sorted { $0.instrument.symbol < $1.instrument.symbol },
-                      sales: sales, openLots: lots.filter { !$0.value.isEmpty })
+                      sales: sales, openLots: lots.filter { !$0.value.isEmpty },
+                      cash: cash, interest: interest, costs: costs, hasCashAccount: hasCash)
+    }
+
+    /// Splits after a holding's first buy that have no split transaction yet (within a day).
+    public static func splitSuggestions(_ splits: [StockSplit], instrument: Instrument, trades: [Trade]) -> [Trade] {
+        let mine = trades.filter { $0.instrument.id == instrument.id }
+        guard let first = mine.filter({ $0.kind == .buy }).map(\.date).min() else { return [] }
+        return splits.filter { s in
+            s.date > first && !mine.contains { $0.kind == .split && abs($0.date.timeIntervalSince(s.date)) < 86_400 }
+        }.map { s in
+            Trade(date: s.date, kind: .split, instrument: instrument, quantity: s.ratio, price: 0,
+                  note: "Split \(s.label) from the provider's corporate actions")
+        }
     }
 
     static let header = "date,kind,provider,symbol,name,currency,quantity,price,fees,note,tax_basis"

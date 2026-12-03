@@ -101,10 +101,14 @@ public struct AdvisorSnapshot: Codable, Hashable, Sendable {
     public var taxRate: Double
     /// Tax-free allowance left this year (euro), nil when tax rules don't apply yet.
     public var taxHeadroom: Double?
+    /// Cash on the account (base currency), when the portfolio keeps one.
+    public var cashBalance: Double?
 
     public init(date: Date = .now, baseCurrency: String = "EUR", holdings: [AdvisorHolding], watchlist: [String] = [],
                 minOrder: Double = 250, broker: String = "", planMonthly: Double? = nil, planDue: Bool = false,
-                planMissedMonths: Int = 0, taxYear: Int, taxRate: Double = 0.1, taxHeadroom: Double? = nil) {
+                planMissedMonths: Int = 0, taxYear: Int, taxRate: Double = 0.1, taxHeadroom: Double? = nil,
+                cashBalance: Double? = nil) {
+        self.cashBalance = cashBalance
         self.date = date
         self.baseCurrency = baseCurrency
         self.holdings = holdings
@@ -181,6 +185,12 @@ public enum AdvisorRules {
         if s.planMissedMonths > 0 {
             out.append(.init(action: .review, title: "\(s.planMissedMonths) plan month\(s.planMissedMonths == 1 ? "" : "s") not done",
                              reason: "Months with nothing logged. If you did invest, mark them done so the carry-over is right; if not, the cash may still be waiting to be invested.",
+                             priority: 3))
+        }
+
+        if let c = s.cashBalance, c >= max(1, s.minOrder), p.cashToInvest <= 0 {
+            out.append(.init(action: .review, amount: c, title: "\(money(c, ccy)) cash on the account",
+                             reason: "Uninvested cash. Enter what you want to invest as cash to invest now (keep a buffer for costs and emergencies) to see where it would go.",
                              priority: 3))
         }
 

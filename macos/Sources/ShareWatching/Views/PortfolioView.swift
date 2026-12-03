@@ -8,6 +8,8 @@ struct PortfolioView: View {
     @Environment(AppModel.self) private var model
     @State private var editing: Trade?
     @State private var message: String?
+    @State private var splitSuggestions: [Trade]?
+    @State private var checkingSplits = false
 
     var body: some View {
         @Bindable var model = model
@@ -35,14 +37,34 @@ struct PortfolioView: View {
         .toolbar {
             ToolbarItemGroup {
                 Button { editing = newTransaction() } label: { Label("Add Transaction", systemImage: "plus.circle") }
+                Button(checkingSplits ? "Checking…" : "Check for Splits") { checkSplits() }
+                    .disabled(checkingSplits || model.data.transactions.isEmpty)
+                    .help("Asks the data provider for share splits since you bought (one request per holding)")
                 Button("Import CSV…") { importCSV() }
                 Button("Export CSV…") { exportCSV() }
             }
+        }
+        .sheet(isPresented: Binding(get: { splitSuggestions != nil }, set: { if !$0 { splitSuggestions = nil } })) {
+            SplitSuggestions(suggestions: splitSuggestions ?? []) { model.data.transactions += $0 }
         }
         .sheet(item: $editing) { t in
             TransactionEditor(transaction: t) { saved in
                 if let i = model.data.transactions.firstIndex(where: { $0.id == saved.id }) { model.data.transactions[i] = saved }
                 else { model.data.transactions.append(saved) }
+            }
+        }
+    }
+
+    func checkSplits() {
+        checkingSplits = true
+        Task {
+            let r = await model.findSplits()
+            checkingSplits = false
+            if r.suggestions.isEmpty {
+                message = "No new splits found." + (r.errors.isEmpty ? "" : " " + r.errors.joined(separator: "; "))
+            } else {
+                message = r.errors.isEmpty ? nil : r.errors.joined(separator: "; ")
+                splitSuggestions = r.suggestions
             }
         }
     }
@@ -66,7 +88,13 @@ struct PortfolioView: View {
         let realised = positions.filter { !base.missing.contains($0.id) }.map { basePositions[$0.id]?.realised ?? $0.realised }.reduce(0, +)
         let missing = positions.filter { $0.quantity > 0 && model.quotes[$0.id] == nil }.count
         let s = model.baseSign + " "
+        let cash = model.cashBalances
         return HStack(spacing: 28) {
+            if cash.hasAccount {
+                stat("Total", cash.base.map { s + Fmt.money(value + $0) } ?? "—")
+                stat("Cash", cash.base.map { s + Fmt.money($0) } ?? "—", (cash.base ?? 0) < 0 ? .red : .primary)
+                    .help(cash.byCurrency.sorted { $0.key < $1.key }.map { "\($0.key) \(Fmt.money($0.value))" }.joined(separator: "\n"))
+            }
             stat("Market value", s + Fmt.money(value))
             stat("Cost", s + Fmt.money(cost))
             stat("Unrealised", s + Fmt.money(value - cost), Fmt.color(value - cost))
@@ -120,9 +148,11 @@ struct PortfolioView: View {
         Table(model.data.transactions.sorted { $0.date > $1.date }) {
             TableColumn("Date") { t in Text(t.date.formatted(date: .abbreviated, time: .omitted)) }
             TableColumn("Kind") { t in Text(t.kind.rawValue) }
-            TableColumn("Symbol") { t in Text(t.instrument.symbol) }
-            TableColumn("Quantity") { t in Text(t.kind == .dividend ? "" : t.quantity.formatted()).monospacedDigit() }
-            TableColumn("Price / amount") { t in Text(Fmt.price(t.price)).monospacedDigit() }
+            TableColumn("Symbol") { t in Text(t.instrument.isCash ? "Cash (\(t.instrument.currency))" : t.instrument.symbol) }
+            TableColumn("Quantity") { t in
+                Text(t.kind.isAmount ? "" : t.kind == .split ? "×" + t.quantity.formatted() : t.quantity.formatted()).monospacedDigit()
+            }
+            TableColumn("Price / amount") { t in Text(t.kind == .split ? "" : Fmt.price(t.price)).monospacedDigit() }
             TableColumn("Fees") { t in Text(Fmt.money(t.fees)).monospacedDigit() }
             TableColumn("Note") { t in Text(t.note) }
         }
@@ -167,21 +197,50 @@ struct TransactionEditor: View {
 
     var body: some View {
         Form {
-            Picker("Kind", selection: $transaction.kind) {
+            Picker("Kind", selection: Binding(get: { transaction.kind }, set: { k in
+                let wasCash = transaction.kind.isCash
+                transaction.kind = k
+                // Cash entries belong to a cash account, not to a security.
+                if k.isCash && !wasCash {
+                    transaction.instrument = .cash(model.data.baseCurrency)
+                    transaction.quantity = 1
+                } else if !k.isCash && wasCash {
+                    transaction.instrument = instruments.first ?? Instrument(symbol: "", providerID: model.data.activeProviderID)
+                }
+                if k == .split { transaction.price = 0; transaction.fees = 0; if transaction.quantity == 1 { transaction.quantity = 2 } }
+            })) {
                 ForEach(Trade.Kind.allCases) { Text($0.rawValue).tag($0) }
             }
-            Picker("Symbol", selection: $transaction.instrument) {
-                ForEach(instruments, id: \.self) { Text("\($0.symbol)  (\(model.config($0.providerID)?.name ?? $0.providerID))").tag($0) }
+            if transaction.kind.isCash {
+                Picker("Currency", selection: Binding(get: { transaction.instrument.currency }, set: { transaction.instrument = .cash($0) })) {
+                    ForEach(Array(Set(Currencies.common + [transaction.instrument.currency])).sorted(), id: \.self) { Text($0).tag($0) }
+                }
+            } else {
+                Picker("Symbol", selection: $transaction.instrument) {
+                    ForEach(instruments, id: \.self) { Text("\($0.symbol)  (\(model.config($0.providerID)?.name ?? $0.providerID))").tag($0) }
+                }
             }
             DatePicker("Date", selection: $transaction.date, displayedComponents: .date)
-            if transaction.kind != .dividend {
-                TextField("Quantity", value: $transaction.quantity, format: .number)
+            if transaction.kind == .split {
+                TextField("New units per old unit", value: $transaction.quantity, format: .number)
+                Text("2 for a 2-for-1 split, 0.1 for a 1-for-10 reverse split. The cost stays the same; units and cost per unit change.")
+                    .font(.caption).foregroundStyle(.secondary)
+            } else {
+                if !transaction.kind.isAmount {
+                    TextField("Quantity", value: $transaction.quantity, format: .number)
+                }
+                TextField(transaction.kind.isAmount ? "Amount" : "Price per unit", value: $transaction.price, format: .number)
+                if transaction.kind != .deposit && transaction.kind != .withdrawal {
+                    TextField(transaction.kind == .interest ? "Withholding tax and fees" : "Fees", value: $transaction.fees, format: .number)
+                }
             }
-            TextField(transaction.kind == .dividend ? "Amount" : "Price per unit", value: $transaction.price, format: .number)
-            TextField("Fees", value: $transaction.fees, format: .number)
             if transaction.kind == .buy {
                 TextField("Tax basis per unit (optional)", value: $transaction.taxBasis, format: .number)
                 Text("For capital gains tax: for shares bought before 2026, the value on 31 Dec 2025 if it is higher than what you paid.")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
+            if transaction.kind.isCash {
+                Text("Cash moves on the account: buys, sells and dividends also move it, in the listing's currency.")
                     .font(.caption).foregroundStyle(.secondary)
             }
             TextField("Note", text: $transaction.note)
@@ -190,17 +249,47 @@ struct TransactionEditor: View {
                 Button("Cancel") { dismiss() }.keyboardShortcut(.cancelAction)
                 Button("Save") { onSave(transaction); dismiss() }
                     .keyboardShortcut(.defaultAction)
-                    .disabled(transaction.instrument.symbol.isEmpty || (transaction.kind != .dividend && transaction.quantity <= 0))
+                    .disabled(transaction.instrument.symbol.isEmpty || (!transaction.kind.isAmount && transaction.quantity <= 0))
             }
         }
         .padding(20)
-        .frame(width: 420)
+        .frame(width: 440)
     }
 
     var instruments: [Instrument] {
         var seen = Set<String>(), out: [Instrument] = []
         for i in model.allItems.map(\.instrument) + model.data.transactions.map(\.instrument) + [transaction.instrument]
-            where !i.symbol.isEmpty && seen.insert(i.id).inserted { out.append(i) }
+            where !i.symbol.isEmpty && !i.isCash && seen.insert(i.id).inserted { out.append(i) }
         return out
+    }
+}
+
+/// Splits the provider reported that the portfolio doesn't have yet: tick the ones to add.
+struct SplitSuggestions: View {
+    @Environment(\.dismiss) private var dismiss
+    var suggestions: [Trade]
+    var onAdd: ([Trade]) -> Void
+    @State private var picked: Set<UUID> = []
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Text("Splits found").font(.title3.bold())
+            Text("These splits happened after you bought and aren't in your transactions. Adding one changes the units held and the cost per unit; the total cost stays the same.")
+                .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            ForEach(suggestions) { t in
+                Toggle(isOn: Binding(get: { picked.contains(t.id) }, set: { if $0 { picked.insert(t.id) } else { picked.remove(t.id) } })) {
+                    Text("\(t.instrument.symbol): \(t.note.replacingOccurrences(of: " from the provider's corporate actions", with: "")) on \(t.date.formatted(date: .abbreviated, time: .omitted))")
+                }
+            }
+            HStack {
+                Spacer()
+                Button("Cancel") { dismiss() }.keyboardShortcut(.cancelAction)
+                Button("Add \(picked.count)") { onAdd(suggestions.filter { picked.contains($0.id) }); dismiss() }
+                    .keyboardShortcut(.defaultAction).disabled(picked.isEmpty)
+            }
+        }
+        .padding(20)
+        .frame(width: 460)
+        .onAppear { picked = Set(suggestions.map(\.id)) }
     }
 }

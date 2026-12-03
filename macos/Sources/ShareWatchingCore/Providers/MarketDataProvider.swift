@@ -97,10 +97,27 @@ public protocol MarketDataProvider: Sendable {
     func quoteStream(for symbols: [String]) -> AsyncThrowingStream<Quote, Error>?
     /// A cheap call proving the settings work; returns a short human-readable summary.
     func testConnection() async throws -> String
+    /// Share splits since `from` (corporate actions). Default: not supported.
+    func splits(for symbol: String, from: Date) async throws -> [StockSplit]
+}
+
+public struct StockSplit: Hashable, Sendable {
+    public var date: Date
+    /// New units per old unit.
+    public var ratio: Double
+    /// As the provider writes it ("4/1").
+    public var label: String
+    public init(date: Date, ratio: Double, label: String) {
+        self.date = date
+        self.ratio = ratio
+        self.label = label
+    }
 }
 
 public extension MarketDataProvider {
     func quoteStream(for symbols: [String]) -> AsyncThrowingStream<Quote, Error>? { nil }
+
+    func splits(for symbol: String, from: Date) async throws -> [StockSplit] { throw ProviderError.unsupported("splits") }
 
     func testConnection() async throws -> String {
         let q = try await quotes(for: ["AAPL"])
