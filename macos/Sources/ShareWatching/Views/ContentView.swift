@@ -40,6 +40,8 @@ struct ContentView: View {
                 AdvisorView()
             case .triggers:
                 TriggerEventsView()
+            case .trade:
+                TradeView()
             case nil:
                 ContentUnavailableView("Pick a symbol", systemImage: "chart.xyaxis.line",
                                        description: Text("Or press ⌘K to add one."))
@@ -85,6 +87,9 @@ struct SidebarView: View {
         List(selection: $model.selection) {
             Section {
                 Label("Portfolio", systemImage: "briefcase").tag(SidebarItem.portfolio)
+                Label("Trade", systemImage: "arrow.left.arrow.right")
+                    .badge(model.data.brokerOrders.filter(\.status.isOpen).count)
+                    .tag(SidebarItem.trade)
                 Label("Monthly plan", systemImage: "calendar.badge.clock")
                     .badge(model.planDue ? 1 : 0)
                     .tag(SidebarItem.plan)
@@ -114,6 +119,8 @@ struct SidebarView: View {
                             .contextMenu {
                                 Button("Open in New Window") { openWindow(id: "chart", value: item.id) }
                                 Divider()
+                                Button("Buy…") { model.tradeIntent = TradeIntent(instrument: item.instrument, side: .buy); model.selection = .trade }
+                                Button("Sell…") { model.tradeIntent = TradeIntent(instrument: item.instrument, side: .sell); model.selection = .trade }
                                 Button("Order costs…") { model.costSheetFor = item.instrument }
                                 Button("Add alert…") { model.editingAlert = AlertRule(instrument: item.instrument,
                                     condition: .priceBelow(((model.quotes[item.id]?.price ?? 0) * 0.95).cents)) }

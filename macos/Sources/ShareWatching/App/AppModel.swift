@@ -16,6 +16,13 @@ enum SidebarItem: Hashable {
     case plan
     case advisor
     case triggers
+    case trade
+}
+
+/// What the order ticket should open with (from a watch row's menu or a chart).
+struct TradeIntent: Equatable {
+    var instrument: Instrument
+    var side: OrderSide
 }
 
 @MainActor @Observable
@@ -54,6 +61,16 @@ final class AppModel {
     /// Each EODHD key's daily allowance as the request planner sees it, by provider id.
     var apiBudgets: [String: APIBudget] = [:]
     var budgetSynced: [String: Date] = [:]
+    /// Brokers built from their configurations (rebuilt when one changes), the task that follows
+    /// open orders, what the order ticket opens with, and the broker being signed in to.
+    var brokerInstances: [String: any Broker] = [:]
+    var orderTask: Task<Void, Never>?
+    var tradeIntent: TradeIntent?
+    var signingIn: String?
+    /// An order on its way to a broker (one at a time), and when each open order was last asked about.
+    var placingOrder = false
+    var sendingOrder: UUID?
+    var orderAsked: [UUID: Date] = [:]
 
     let secrets: any SecretStore
     let cache: BarCache
@@ -72,6 +89,7 @@ final class AppModel {
         if let first = data.watchlists.first?.items.first { selection = .instrument(first.id) }
         fx = Self.loadFXCache()
         startRefreshing()
+        watchOrders()
         AppDelegate.keepRunning = needsBackground
         if !data.alerts.isEmpty || planReminders { Notifier.shared.requestAuthorization() }
     }
@@ -386,6 +404,7 @@ final class AppModel {
         // watchlist row); one per id, as the same symbol can come with more or fewer details.
         var byID: [String: Instrument] = [:]
         for i in allItems.map(\.instrument) + data.transactions.map(\.instrument) + data.alerts.filter { $0.enabled && config($0.instrument.providerID) != nil }.map(\.instrument)
+                 + data.brokerOrders.filter { $0.status.isOpen && config($0.request.instrument.providerID) != nil }.map(\.request.instrument)
             where !i.isCash && byID[i.id] == nil { byID[i.id] = i }
         var symbols = Set(byID.values.filter { only == nil || $0.providerID == only })
         // Streamed symbols come in live; they are polled once for the previous close only.

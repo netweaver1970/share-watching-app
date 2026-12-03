@@ -75,6 +75,8 @@ struct ShareWatchingApp: App {
                     .keyboardShortcut("r", modifiers: .command)
                 Button("Show Portfolio") { model.selection = .portfolio }
                     .keyboardShortcut("p", modifiers: [.command, .shift])
+                Button("Trade…") { model.selection = .trade }
+                    .keyboardShortcut("t", modifiers: [.command, .shift])
                 Divider()
                 DataBrowserButton()
             }

@@ -142,15 +142,18 @@ public struct InstrumentCostInfo: Codable, Hashable, Sendable {
     public var tobVerified: Bool
     /// Assumed full bid–ask spread in percent; half of it is paid on each order.
     public var spreadPercent: Double
+    /// The ISIN, for brokers that find instruments by it (nil in older files).
+    public var isin: String?
 
-    public init(tob: TOBCategory = .eea, tobVerified: Bool = false, spreadPercent: Double = 0.1) {
+    public init(tob: TOBCategory = .eea, tobVerified: Bool = false, spreadPercent: Double = 0.1, isin: String? = nil) {
         self.tob = tob
         self.tobVerified = tobVerified
         self.spreadPercent = spreadPercent
+        self.isin = isin
     }
 }
 
-public enum OrderSide: String, CaseIterable, Identifiable, Sendable {
+public enum OrderSide: String, Codable, CaseIterable, Identifiable, Sendable {
     case buy = "Buy", sell = "Sell"
     public var id: String { rawValue }
 }

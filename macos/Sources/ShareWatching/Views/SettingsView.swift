@@ -8,6 +8,7 @@ struct SettingsView: View {
     var body: some View {
         TabView {
             ProvidersSettings().tabItem { Label("Data Providers", systemImage: "antenna.radiowaves.left.and.right") }
+            BrokersSettings().tabItem { Label("Brokers", systemImage: "building.columns") }
             CostsTaxSettings().tabItem { Label("Costs & Taxes", systemImage: "eurosign.circle") }
             AdvisorSettings().tabItem { Label("Advisor", systemImage: "sparkles") }
             GeneralSettings().tabItem { Label("General", systemImage: "gearshape") }

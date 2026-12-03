@@ -113,6 +113,10 @@ public struct AppData: Codable, Sendable {
     public var triggerEvents: [TriggerEvent] = []
     /// Events the user removed (by TriggerEvent.key), so the same bar does not log and notify again.
     public var dismissedTriggers: [String] = []
+    /// Broker connections, the one the order ticket starts with, and every order placed (newest first).
+    public var brokers: [BrokerConfiguration] = []
+    public var activeBrokerID: String?
+    public var brokerOrders: [BrokerOrder] = []
 
     public static var initial: AppData {
         let demo = ProviderConfiguration(id: "demo", kind: ProviderRegistry.demo, name: "Demo (synthetic)")
@@ -162,6 +166,10 @@ extension AppData {
         triggerEvents = (try? c.decodeIfPresent([TriggerEvent].self, forKey: .triggerEvents)) ?? []
         dismissedTriggers = (try? c.decodeIfPresent([String].self, forKey: .dismissedTriggers)) ?? []
         convertCurrencies = try c.decodeIfPresent(Bool.self, forKey: .convertCurrencies) ?? true
+        // One by one: an entry this version can't read is skipped, not the whole list.
+        brokers = (try? c.decodeIfPresent([Lossy<BrokerConfiguration>].self, forKey: .brokers))?.compactMap(\.value) ?? []
+        activeBrokerID = try? c.decodeIfPresent(String.self, forKey: .activeBrokerID)
+        brokerOrders = (try? c.decodeIfPresent([Lossy<BrokerOrder>].self, forKey: .brokerOrders))?.compactMap(\.value) ?? []
     }
 
     /// The chart setup a symbol is shown with: its own, or the general one.
@@ -179,6 +187,12 @@ extension AppData {
 
     public func costInfo(for inst: Instrument) -> InstrumentCostInfo { costInfo[inst.id] ?? InstrumentCostInfo() }
     public var activeTariff: BrokerTariff { tariffs.first { $0.id == activeTariffID } ?? tariffs.first ?? .rebel }
+}
+
+/// Decodes one element of a list, or nothing when it can't be read.
+struct Lossy<T: Decodable>: Decodable {
+    var value: T?
+    init(from decoder: Decoder) throws { value = try? T(from: decoder) }
 }
 
 public struct AppDataStore: Sendable {
