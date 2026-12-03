@@ -12,7 +12,15 @@ struct TaxView: View {
         ScrollView {
             VStack(alignment: .leading, spacing: 18) {
                 // Belgian capital gains tax is in euro: foreign trades at each trade date's rate.
-                switch model.ledger(in: "EUR").ledger {
+                let euro = model.ledger(in: "EUR")
+                if !euro.missing.isEmpty {
+                    let syms = euro.missing.compactMap { model.instrument($0)?.symbol ?? $0.split(separator: ":").last.map(String.init) }.sorted()
+                    Label("Not converted to euro (no exchange rate, or currency conversion is off in Settings): \(syms.joined(separator: ", ")). "
+                          + "Their gains are counted as if they were in euro, so the figures below are not right.",
+                          systemImage: "exclamationmark.triangle")
+                        .foregroundStyle(.orange).fixedSize(horizontal: false, vertical: true)
+                }
+                switch euro.ledger {
                 case .failure(let e):
                     Label(e.localizedDescription, systemImage: "exclamationmark.triangle").foregroundStyle(.red)
                 case .success(let ledger):

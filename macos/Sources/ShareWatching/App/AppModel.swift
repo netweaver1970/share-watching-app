@@ -605,9 +605,11 @@ extension AppModel {
         // Tax is in euro, whatever the base currency.
         var headroom: Double?
         var euroLedger: Ledger?
-        if case .success(let l) = ledger(in: "EUR").ledger {
+        let euro = ledger(in: "EUR")
+        if case .success(let l) = euro.ledger {
             euroLedger = l
-            if year >= data.taxRules.firstYear {
+            // With trades not converted to euro the allowance left is unknown: say nothing rather than wrong.
+            if year >= data.taxRules.firstYear && euro.missing.isEmpty {
                 headroom = CapitalGainsTax.years(l.sales, rules: data.taxRules, through: year).last?.headroom
             }
         }
@@ -621,7 +623,7 @@ extension AppModel {
                                    target: data.targets[id] ?? 0, price: native,
                                    basePrice: native.flatMap { toBase($0, inst.currency) },
                                    fromHigh52: contexts[id]?.fromHigh52, fromSMA200: contexts[id]?.fromSMA200)
-            if let lots = euroLedger?.openLots[id], !lots.isEmpty, let n = native,
+            if !euro.missing.contains(id), let lots = euroLedger?.openLots[id], !lots.isEmpty, let n = native,
                let eur = convert(n, from: inst.currency, to: "EUR") {
                 let qty = lots.map(\.quantity).reduce(0, +)
                 h.unrealisedTaxGain = CapitalGainsTax.gain(selling: qty, at: eur, lots: lots)

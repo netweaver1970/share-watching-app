@@ -119,9 +119,17 @@ struct CostView: View {
     }
 
     @ViewBuilder func saleTax(_ inst: Instrument, _ amt: Double) -> some View {
-        if case .success(let ledger) = model.ledger, let lots = ledger.openLots[inst.id], let p = price, p > 0 {
+        // Belgian tax is in euro: the euro ledger (trades at their dates' rates) and today's price in euro.
+        let euro = model.ledger(in: "EUR")
+        let lots = (try? euro.ledger.get())?.openLots[inst.id]
+        let eurPrice = price.flatMap { model.convert($0, from: inst.currency, to: "EUR") }
+        if lots != nil && (euro.missing.contains(inst.id) || (price != nil && eurPrice == nil)) {
+            Label("No exchange rate from \(inst.currency) to euro (or currency conversion is off in Settings): the capital gains tax can't be estimated.",
+                  systemImage: "exclamationmark.triangle").foregroundStyle(.orange).fixedSize(horizontal: false, vertical: true)
+        } else if case .success(let ledger) = euro.ledger, let lots, let native = price, native > 0, let p = eurPrice {
             let held = lots.map(\.quantity).reduce(0, +)
-            let qty = min(held, byUnits ? units : amt / p)
+            // The order amount is in the listing's currency.
+            let qty = min(held, byUnits ? units : amt / native)
             let gain = CapitalGainsTax.gain(selling: qty, at: p, lots: lots)
             let year = Calendar.utcGregorian.component(.year, from: .now)
             let ty = CapitalGainsTax.years(ledger.sales, rules: model.data.taxRules, through: year).last
@@ -129,7 +137,7 @@ struct CostView: View {
             let taxable = max(0, gain - headroom)
             VStack(alignment: .leading, spacing: 4) {
                 Text("Capital gains tax on this sale").font(.headline)
-                if qty < (byUnits ? units : amt / p) - 1e-9 {
+                if qty < (byUnits ? units : amt / native) - 1e-9 {
                     Label("You hold \(held.formatted()) units: the tax below is for those.", systemImage: "exclamationmark.triangle").foregroundStyle(.orange)
                 }
                 Text("Gain on these units (oldest first): € \(Fmt.money(gain))")
