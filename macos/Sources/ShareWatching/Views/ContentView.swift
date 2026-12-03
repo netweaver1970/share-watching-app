@@ -20,12 +20,27 @@ struct ContentView: View {
                 }
             case .portfolio:
                 PortfolioView()
+            case .costs:
+                CostView()
+            case .taxes:
+                TaxView()
+            case .alerts:
+                AlertsView()
             case nil:
                 ContentUnavailableView("Pick a symbol", systemImage: "chart.xyaxis.line",
                                        description: Text("Or press ⌘K to add one."))
             }
         }
         .sheet(isPresented: $model.showSearch) { SearchSheet() }
+        .sheet(item: $model.editingAlert) { r in AlertEditor(rule: r) }
+        .sheet(item: $model.costSheetFor) { inst in
+            VStack(alignment: .trailing) {
+                CostView(instrument: inst, compact: true)
+                Button("Done") { model.costSheetFor = nil }.keyboardShortcut(.defaultAction)
+            }
+            .padding(20)
+            .frame(width: 820, height: 620)
+        }
         .toolbar {
             ToolbarItem(placement: .navigation) {
                 Button { model.showSearch = true } label: { Label("Add Symbol", systemImage: "plus") }
@@ -48,6 +63,15 @@ struct SidebarView: View {
         List(selection: $model.selection) {
             Section {
                 Label("Portfolio", systemImage: "briefcase").tag(SidebarItem.portfolio)
+                Label("Capital gains tax", systemImage: "building.columns").tag(SidebarItem.taxes)
+                Label("Order costs", systemImage: "eurosign.circle").tag(SidebarItem.costs)
+                Label {
+                    Text("Alerts")
+                } icon: {
+                    Image(systemName: model.data.alerts.contains(where: \.enabled) ? "bell.fill" : "bell")
+                }
+                .badge(model.data.alertEvents.filter { Date.now.timeIntervalSince($0.date) < 86_400 }.count)
+                .tag(SidebarItem.alerts)
             }
             ForEach($model.data.watchlists) { $list in
                 Section {
@@ -55,6 +79,10 @@ struct SidebarView: View {
                         WatchRow(instrument: item.instrument)
                             .tag(SidebarItem.instrument(item.id))
                             .contextMenu {
+                                Button("Order costs…") { model.costSheetFor = item.instrument }
+                                Button("Add alert…") { model.editingAlert = AlertRule(instrument: item.instrument,
+                                    condition: .priceBelow(((model.quotes[item.id]?.price ?? 0) * 0.95).rounded())) }
+                                Divider()
                                 Button("Remove from \(list.name)", role: .destructive) { model.remove(item.id, from: list.id) }
                             }
                     }

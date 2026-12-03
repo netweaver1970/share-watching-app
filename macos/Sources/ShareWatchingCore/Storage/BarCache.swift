@@ -32,21 +32,69 @@ public actor BarCache {
         try? JSONEncoder.app.encode(bars).write(to: url, options: .atomic)
     }
 
-    /// Bars for the range, fetching only what the cache lacks.
+    /// Earliest start already asked for per key, and when: a provider that has no older history
+    /// (or whose plan stops at a year) is not asked again for the same span within a day.
+    var backfills: [String: Backfill]?
+    struct Backfill: Codable { var from: Date; var at: Date }
+
+    func backfill(_ k: String) -> Backfill? {
+        if backfills == nil {
+            backfills = (try? JSONDecoder.app.decode([String: Backfill].self,
+                from: Data(contentsOf: directory.appendingPathComponent("backfills.json")))) ?? [:]
+        }
+        return backfills?[k]
+    }
+
+    func noteBackfill(_ k: String, from: Date, now: Date) {
+        _ = backfill(k)
+        backfills?[k] = Backfill(from: from, at: now)
+        try? JSONEncoder.app.encode(backfills).write(to: directory.appendingPathComponent("backfills.json"), options: .atomic)
+    }
+
+    /// Bars for the range, fetching only what the cache lacks. Cached bars are never dropped:
+    /// when older history can't be fetched the chart still shows what is there.
     public func bars(provider: any MarketDataProvider, symbol: String, interval: BarInterval,
-                     range: DateInterval) async throws -> [Bar] {
+                     range: DateInterval, now: Date = .now) async throws -> [Bar] {
         let k = key(provider.id, symbol, interval)
         var have = cached(k)
-        let needFrom: Date
-        if let first = have.first, first.time <= range.start.addingTimeInterval(interval.seconds * 3), let last = have.last {
-            needFrom = last.time
-        } else {
-            needFrom = range.start
-            have = have.filter { $0.time < range.start }  // a gap before the cache: refetch the span
+        let slack = interval.seconds * 3
+        let covered = have.first.map { $0.time <= range.start.addingTimeInterval(slack) } ?? false
+        let asked = backfill(k).map { $0.from <= range.start.addingTimeInterval(slack) && now.timeIntervalSince($0.at) < 86_400 } ?? false
+
+        if let first = have.first, !covered, !asked {
+            // Older history: just the span before the cache.
+            do {
+                let older = try await provider.resolvedBars(for: symbol, interval: interval,
+                                                            range: DateInterval(start: range.start, end: first.time))
+                have = Self.merge(have, older)
+                store(k, have)
+            } catch is CancellationError {
+                throw CancellationError()
+            } catch {
+                // Keep what we have; try again tomorrow.
+            }
+            noteBackfill(k, from: range.start, now: now)
         }
-        if needFrom < range.end {
+
+        if have.isEmpty {
+            // First load. Some plans refuse long histories (EODHD free: one year), so fall back to a year.
+            let fresh: [Bar]
+            do {
+                fresh = try await provider.resolvedBars(for: symbol, interval: interval, range: range)
+            } catch let first where !(first is CancellationError) {
+                let year = range.end.addingTimeInterval(-366 * 86_400)
+                guard year > range.start,
+                      let short = try? await provider.resolvedBars(for: symbol, interval: interval,
+                                                                   range: DateInterval(start: year, end: range.end)),
+                      !short.isEmpty else { throw first }
+                fresh = short
+            }
+            have = Self.merge(have, fresh)
+            store(k, have)
+            noteBackfill(k, from: range.start, now: now)  // the provider gave what it has
+        } else if let last = have.last, last.time < range.end {
             let fresh = try await provider.resolvedBars(for: symbol, interval: interval,
-                                                        range: DateInterval(start: needFrom, end: range.end))
+                                                        range: DateInterval(start: last.time, end: range.end))
             have = Self.merge(have, fresh)
             store(k, have)
         }

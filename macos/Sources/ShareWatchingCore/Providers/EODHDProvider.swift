@@ -50,6 +50,7 @@ public struct EODHDProvider: MarketDataProvider {
             let period = interval == .d1 ? "d" : interval == .w1 ? "w" : "m"
             let rows = try await get("eod/\(symbol)", ["from": TimeFormat.date.format(range.start),
                                                        "to": TimeFormat.date.format(range.end), "period": period])
+            try Self.expectRows(rows)
             return Self.parseBars(rows, timeKey: "date", format: .date)
         case .m1, .m5, .h1:
             // EODHD caps one intraday request at 120 days (1m), 600 days (5m) or 7200 days (1h).
@@ -68,6 +69,14 @@ public struct EODHDProvider: MarketDataProvider {
         default:
             throw ProviderError.unsupported(interval.rawValue)
         }
+    }
+
+    /// EODHD answers some refusals (e.g. history beyond the plan) with an object or a string, not rows.
+    static func expectRows(_ json: Any) throws {
+        if json is [Any] { return }
+        let text = (json as? [String: Any]).flatMap { JSONPath.string($0["message"]) ?? JSONPath.string($0["error"]) }
+            ?? (json as? String) ?? "unexpected answer"
+        throw ProviderError.badResponse(text)
     }
 
     static func parseBars(_ json: Any, timeKey: String, format: TimeFormat) -> [Bar] {

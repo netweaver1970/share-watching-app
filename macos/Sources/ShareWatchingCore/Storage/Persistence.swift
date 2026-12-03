@@ -40,6 +40,16 @@ public struct AppData: Codable, Sendable {
     public var costMethod: CostMethod
     public var chart: ChartSettings
     public var refreshSeconds: Int
+    // Added later: every field below has a default and is optional in the file (see init(from:)).
+    public var tariffs: [BrokerTariff] = BrokerTariff.builtIns
+    public var activeTariffID: String = BrokerTariff.rebel.id
+    /// By Instrument.id.
+    public var costInfo: [String: InstrumentCostInfo] = [:]
+    public var taxRules = CapitalGainsRules()
+    public var alerts: [AlertRule] = []
+    public var alertEvents: [AlertEvent] = []
+    /// Keep running in the menu bar after the window closes, so alerts keep being checked.
+    public var keepRunningForAlerts = true
 
     public static var initial: AppData {
         let demo = ProviderConfiguration(id: "demo", kind: ProviderRegistry.demo, name: "Demo (synthetic)")
@@ -53,6 +63,30 @@ public struct AppData: Codable, Sendable {
     }
 }
 
+extension AppData {
+    /// Tolerant decoding: a file written by an older version (without the newer fields) still loads.
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        providers = try c.decode([ProviderConfiguration].self, forKey: .providers)
+        activeProviderID = try c.decode(String.self, forKey: .activeProviderID)
+        watchlists = try c.decode([Watchlist].self, forKey: .watchlists)
+        transactions = try c.decodeIfPresent([Trade].self, forKey: .transactions) ?? []
+        costMethod = try c.decodeIfPresent(CostMethod.self, forKey: .costMethod) ?? .fifo
+        chart = (try? c.decodeIfPresent(ChartSettings.self, forKey: .chart)) ?? ChartSettings()
+        refreshSeconds = try c.decodeIfPresent(Int.self, forKey: .refreshSeconds) ?? 30
+        tariffs = (try? c.decodeIfPresent([BrokerTariff].self, forKey: .tariffs)) ?? BrokerTariff.builtIns
+        activeTariffID = try c.decodeIfPresent(String.self, forKey: .activeTariffID) ?? BrokerTariff.rebel.id
+        costInfo = (try? c.decodeIfPresent([String: InstrumentCostInfo].self, forKey: .costInfo)) ?? [:]
+        taxRules = (try? c.decodeIfPresent(CapitalGainsRules.self, forKey: .taxRules)) ?? CapitalGainsRules()
+        alerts = (try? c.decodeIfPresent([AlertRule].self, forKey: .alerts)) ?? []
+        alertEvents = (try? c.decodeIfPresent([AlertEvent].self, forKey: .alertEvents)) ?? []
+        keepRunningForAlerts = try c.decodeIfPresent(Bool.self, forKey: .keepRunningForAlerts) ?? true
+    }
+
+    public func costInfo(for inst: Instrument) -> InstrumentCostInfo { costInfo[inst.id] ?? InstrumentCostInfo() }
+    public var activeTariff: BrokerTariff { tariffs.first { $0.id == activeTariffID } ?? tariffs.first ?? .rebel }
+}
+
 public struct AppDataStore: Sendable {
     public let url: URL
 
@@ -64,8 +98,16 @@ public struct AppDataStore: Sendable {
     }
 
     public func load() -> AppData {
-        guard let d = try? Data(contentsOf: url), let v = try? JSONDecoder.app.decode(AppData.self, from: d) else { return .initial }
-        return v
+        guard let d = try? Data(contentsOf: url) else { return .initial }
+        do {
+            return try JSONDecoder.app.decode(AppData.self, from: d)
+        } catch {
+            // Never let a file we cannot read be overwritten by the defaults: keep a copy first.
+            let stamp = ISO8601DateFormatter().string(from: .now).replacingOccurrences(of: ":", with: "-")
+            try? FileManager.default.copyItem(at: url, to: url.deletingLastPathComponent()
+                .appendingPathComponent("data.unreadable-\(stamp).json"))
+            return .initial
+        }
     }
 
     public func save(_ data: AppData) throws {

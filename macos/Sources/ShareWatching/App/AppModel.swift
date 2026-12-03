@@ -7,6 +7,9 @@ import SwiftUI
 enum SidebarItem: Hashable {
     case instrument(String)  // Instrument.id
     case portfolio
+    case costs
+    case taxes
+    case alerts
 }
 
 @MainActor @Observable
@@ -17,6 +20,10 @@ final class AppModel {
     var selection: SidebarItem?
     var lastRefresh: Date?
     var showSearch = false
+    /// Instrument to open the order-cost sheet for, and the alert being edited.
+    var costSheetFor: Instrument?
+    var editingAlert: AlertRule?
+    private var dailyCloses: [String: (at: Date, closes: [Double], includesToday: Bool)] = [:]
     /// Bumped on every secret change: Keychain reads are not observable, this makes views refresh.
     var secretsRevision = 0
 
@@ -34,6 +41,8 @@ final class AppModel {
         self.data = store.load()
         if let first = data.watchlists.first?.items.first { selection = .instrument(first.id) }
         startRefreshing()
+        AppDelegate.keepRunning = data.keepRunningForAlerts && data.alerts.contains(where: \.enabled)
+        if !data.alerts.isEmpty { Notifier.shared.requestAuthorization() }
     }
 
     // MARK: persistence
@@ -169,6 +178,77 @@ final class AppModel {
             }
         }
         lastRefresh = .now
+        await checkAlerts()
+    }
+
+    // MARK: alerts
+
+    func saveAlert(_ rule: AlertRule) {
+        if let i = data.alerts.firstIndex(where: { $0.id == rule.id }) { data.alerts[i] = rule } else { data.alerts.append(rule) }
+        Notifier.shared.requestAuthorization()
+        alertsChanged()
+        Task { await checkAlerts() }
+    }
+
+    func alertsChanged() {
+        AppDelegate.keepRunning = data.keepRunningForAlerts && data.alerts.contains(where: \.enabled)
+    }
+
+    /// Daily closes for history-based alerts, refreshed at most every 15 minutes per instrument.
+    func closes(for inst: Instrument) async -> (closes: [Double], includesToday: Bool)? {
+        if let c = dailyCloses[inst.id], Date.now.timeIntervalSince(c.at) < 900 { return (c.closes, c.includesToday) }
+        guard let p = try? provider(inst.providerID) else { return nil }
+        let range = DateInterval(start: .now.addingTimeInterval(-400 * 86_400), end: .now)
+        guard let bars = try? await cache.bars(provider: p, symbol: inst.symbol, interval: .d1, range: range), !bars.isEmpty else { return nil }
+        let today = Calendar.utcGregorian.isDate(bars.last!.time, inSameDayAs: .now)
+        dailyCloses[inst.id] = (.now, bars.map(\.close), today)
+        return (bars.map(\.close), today)
+    }
+
+    /// Latest reading per rule, for the Alerts page.
+    var alertReadings: [UUID: AlertEvaluator.Reading] = [:]
+
+    func checkAlerts() async {
+        for rule in data.alerts where rule.enabled {
+            guard let q = quotes[rule.instrument.id] else { continue }
+            var history: (closes: [Double], includesToday: Bool) = ([], false)
+            if rule.condition.needsHistory {
+                guard let h = await closes(for: rule.instrument) else { continue }
+                history = h
+            }
+            guard let reading = AlertEvaluator.read(rule.condition, price: q.price, previousClose: q.previousClose,
+                                                    closes: history.closes, closesIncludeToday: history.includesToday)
+            else { continue }
+            alertReadings[rule.id] = reading
+            // The rule may have been edited or removed while we were fetching.
+            guard let i = data.alerts.firstIndex(where: { $0.id == rule.id }), data.alerts[i] == rule else { continue }
+            let (next, fired) = AlertEvaluator.step(rule, reading: reading)
+            if next != rule { data.alerts[i] = next }
+            if fired {
+                let title = "\(rule.instrument.symbol): \(rule.condition.text)"
+                let body = reading.detail + (rule.note.isEmpty ? "" : " — \(rule.note)")
+                data.alertEvents.insert(AlertEvent(ruleID: rule.id, date: .now, title: title, message: body), at: 0)
+                if data.alertEvents.count > 200 { data.alertEvents.removeLast(data.alertEvents.count - 200) }
+                Notifier.shared.post(title: title, body: body)
+            }
+        }
+    }
+
+    // MARK: costs and taxes
+
+    var ledger: Result<Ledger, Error> {
+        Result { try PortfolioMath.ledger(data.transactions, method: data.costMethod) }
+    }
+
+    func costInfo(_ inst: Instrument) -> Binding<InstrumentCostInfo> {
+        Binding(get: { self.data.costInfo(for: inst) }, set: { self.data.costInfo[inst.id] = $0 })
+    }
+
+    /// Instruments worth offering in pickers: watchlists and portfolio, without duplicates.
+    var knownInstruments: [Instrument] {
+        var seen = Set<String>(), out: [Instrument] = []
+        for i in allItems.map(\.instrument) + data.transactions.map(\.instrument) where seen.insert(i.id).inserted { out.append(i) }
+        return out
     }
 
     // MARK: portfolio

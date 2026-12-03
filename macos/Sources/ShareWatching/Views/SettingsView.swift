@@ -8,6 +8,7 @@ struct SettingsView: View {
     var body: some View {
         TabView {
             ProvidersSettings().tabItem { Label("Data Providers", systemImage: "antenna.radiowaves.left.and.right") }
+            CostsTaxSettings().tabItem { Label("Costs & Taxes", systemImage: "eurosign.circle") }
             GeneralSettings().tabItem { Label("General", systemImage: "gearshape") }
         }
     }
@@ -388,5 +389,105 @@ struct ExtraFieldsEditor: View {
                 .disabled(key.isEmpty || key == "apiKey" || fields.contains { $0.key == key })
             }
         }
+    }
+}
+
+struct CostsTaxSettings: View {
+    @Environment(AppModel.self) private var model
+    @State private var selected: String?
+
+    var body: some View {
+        @Bindable var model = model
+        Form {
+            Section("Capital gains tax") {
+                LabeledContent("Rate") { TextField("", value: $model.data.taxRules.rate, format: .percent).frame(width: 80) }
+                LabeledContent("Allowance per taxpayer per year (€)") { TextField("", value: $model.data.taxRules.baseExemption, format: .number).frame(width: 100) }
+                LabeledContent("Carry-forward per unused year (€)") { TextField("", value: $model.data.taxRules.carryForwardPerYear, format: .number).frame(width: 100) }
+                LabeledContent("Maximum allowance (€)") { TextField("", value: $model.data.taxRules.maxExemption, format: .number).frame(width: 100) }
+                LabeledContent("First taxed year") { TextField("", value: $model.data.taxRules.firstYear, format: .number.grouping(.never)).frame(width: 80) }
+                Stepper("Taxpayers on this account: \(model.data.taxRules.taxpayers)", value: $model.data.taxRules.taxpayers, in: 1...4)
+                Button("Reset to the 2026 rules") { model.data.taxRules = CapitalGainsRules() }
+            }
+            Section("Broker tariffs") {
+                Picker("Your broker", selection: $model.data.activeTariffID) {
+                    ForEach(model.data.tariffs) { Text($0.name).tag($0.id) }
+                }
+                ForEach($model.data.tariffs) { $t in
+                    DisclosureGroup(t.name) { TariffEditor(tariff: $t) }
+                }
+                HStack {
+                    Button("Add broker") { model.data.tariffs.append(BrokerTariff(name: "My broker", venues: [.other: [CommissionTier(upTo: nil)]])) }
+                    Button("Restore built-in tariffs") {
+                        for b in BrokerTariff.builtIns {
+                            if let i = model.data.tariffs.firstIndex(where: { $0.id == b.id }) { model.data.tariffs[i] = b } else { model.data.tariffs.append(b) }
+                        }
+                    }
+                }
+            }
+        }
+        .formStyle(.grouped)
+    }
+}
+
+struct TariffEditor: View {
+    @Binding var tariff: BrokerTariff
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            TextField("Name", text: $tariff.name)
+            if !tariff.note.isEmpty { Text(tariff.note).font(.caption).foregroundStyle(.secondary) }
+            if let u = URL(string: tariff.source), !tariff.source.isEmpty { Link("Tariff source", destination: u).font(.caption) }
+            HStack {
+                Text("Currency conversion fee (%)")
+                TextField("unknown", value: $tariff.fxFeePercent, format: .number).frame(width: 80)
+                Text("leave empty if unknown").font(.caption).foregroundStyle(.secondary)
+            }
+            ForEach(Venue.allCases) { v in
+                VenueTiers(venue: v, tiers: Binding(get: { tariff.venues[v] }, set: { tariff.venues[v] = $0 }))
+            }
+            Text("A venue without tiers falls back to \"Other\"; with neither, the broker shows no price for it. "
+                 + "Fee per tier = fixed + per block × number of started blocks + percent of the amount.")
+                .font(.caption).foregroundStyle(.secondary)
+        }
+    }
+}
+
+struct VenueTiers: View {
+    let venue: Venue
+    @Binding var tiers: [CommissionTier]?
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            HStack {
+                Text(venue.rawValue).bold()
+                Spacer()
+                if tiers == nil {
+                    Button("Add prices") { tiers = [CommissionTier(upTo: nil)] }
+                } else {
+                    Button("Add tier") { tiers?.append(CommissionTier(upTo: nil)) }
+                    Button("Remove venue") { tiers = nil }
+                }
+            }
+            if let list = tiers {
+                Grid(alignment: .leading, horizontalSpacing: 8, verticalSpacing: 4) {
+                    GridRow {
+                        Text("Up to (€)"); Text("Fixed (€)"); Text("Per block (€)"); Text("Block (€)"); Text("% of amount"); Text("")
+                    }
+                    .font(.caption).foregroundStyle(.secondary)
+                    ForEach(list.indices, id: \.self) { i in
+                        GridRow {
+                            TextField("no limit", value: Binding(get: { tiers?[i].upTo }, set: { tiers?[i].upTo = $0 }), format: .number).frame(width: 90)
+                            TextField("", value: Binding(get: { tiers?[i].fixed ?? 0 }, set: { tiers?[i].fixed = $0 }), format: .number).frame(width: 70)
+                            TextField("", value: Binding(get: { tiers?[i].perBlock ?? 0 }, set: { tiers?[i].perBlock = $0 }), format: .number).frame(width: 70)
+                            TextField("", value: Binding(get: { tiers?[i].blockSize ?? 10_000 }, set: { tiers?[i].blockSize = $0 }), format: .number).frame(width: 80)
+                            TextField("", value: Binding(get: { tiers?[i].percent ?? 0 }, set: { tiers?[i].percent = $0 }), format: .number).frame(width: 60)
+                            Button { tiers?.remove(at: i); if tiers?.isEmpty == true { tiers = nil } } label: { Image(systemName: "minus.circle") }
+                                .buttonStyle(.borderless)
+                        }
+                    }
+                }
+            }
+        }
+        .padding(.vertical, 2)
     }
 }

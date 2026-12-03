@@ -160,6 +160,11 @@ struct TransactionEditor: View {
             }
             TextField(transaction.kind == .dividend ? "Amount" : "Price per unit", value: $transaction.price, format: .number)
             TextField("Fees", value: $transaction.fees, format: .number)
+            if transaction.kind == .buy {
+                TextField("Tax basis per unit (optional)", value: $transaction.taxBasis, format: .number)
+                Text("For capital gains tax: for shares bought before 2026, the value on 31 Dec 2025 if it is higher than what you paid.")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
             TextField("Note", text: $transaction.note)
             HStack {
                 Spacer()

@@ -232,9 +232,11 @@ final class FakeHTTP: @unchecked Sendable {
     @Test func csvRoundTrip() throws {
         var a = t(1, .buy, 10, 10, fees: 1)
         a.note = "first, \"quoted\""
+        a.taxBasis = 12.5
         let csv = PortfolioMath.exportCSV([a, t(2, .sell, 5, 12)])
         let back = try PortfolioMath.importCSV(csv)
         #expect(back.count == 2 && back[0].note == a.note && back[0].fees == 1 && back[1].kind == .sell)
+        #expect(back[0].taxBasis == 12.5 && back[1].taxBasis == nil)
         #expect(back[0].instrument.id == inst.id)
     }
 }
@@ -264,6 +266,48 @@ final class FakeHTTP: @unchecked Sendable {
         #expect(a.count == 11 && b.count == 21)
         #expect(p.calls.count == 2 && p.calls[1].start == start.addingTimeInterval(10 * 3_600))
     }
+
+    /// A plan that only serves a year: a longer lookback keeps the cached year, falls back to a
+    /// year on first load, and doesn't ask for the old span again the same day.
+    @Test func limitedHistoryKeepsCacheAndAsksOnce() async throws {
+        final class OneYear: MarketDataProvider, @unchecked Sendable {
+            let id = "oneyear", displayName = "One year"
+            let now: Date
+            var calls: [DateInterval] = []
+            init(now: Date) { self.now = now }
+            var capabilities: ProviderCapabilities { ProviderCapabilities(intervals: [.d1]) }
+            func search(_ q: String) async throws -> [Instrument] { [] }
+            func quotes(for s: [String]) async throws -> [Quote] { [] }
+            func bars(for s: String, interval: BarInterval, range: DateInterval) async throws -> [Bar] {
+                calls.append(range)
+                if range.start < now.addingTimeInterval(-400 * 86_400) { throw ProviderError.badResponse("only one year") }
+                return try await DemoProvider().bars(for: s, interval: interval, range: range)
+            }
+        }
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("swa-cache-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let now = Date(timeIntervalSince1970: 1_764_720_000)
+        let p = OneYear(now: now)
+        let twenty = DateInterval(start: now.addingTimeInterval(-20 * 365 * 86_400), end: now)
+
+        // First load on 20 years: refused, then a year.
+        let cache = BarCache(directory: dir)
+        let a = try await cache.bars(provider: p, symbol: "X", interval: .d1, range: twenty, now: now)
+        #expect(a.count > 200 && p.calls.count == 2)
+
+        // Reopening (new cache instance, as after a restart): no second try at the old span.
+        let again = BarCache(directory: dir)
+        let later = now.addingTimeInterval(86_400 / 2)
+        let b = try await again.bars(provider: p, symbol: "X", interval: .d1,
+                                     range: DateInterval(start: twenty.start, end: later), now: later)
+        #expect(b.count >= a.count && p.calls.count == 3 && p.calls[2].start >= a.last!.time)
+
+        // A day later the old span is tried again; its failure keeps the cached bars.
+        let dayAfter = now.addingTimeInterval(2 * 86_400)
+        let c = try await again.bars(provider: p, symbol: "X", interval: .d1,
+                                     range: DateInterval(start: twenty.start, end: dayAfter), now: dayAfter)
+        #expect(c.count >= a.count && p.calls.count == 5)
+    }
 }
 
 @Suite struct SecretTests {
@@ -279,5 +323,165 @@ final class FakeHTTP: @unchecked Sendable {
         #expect(s.get(account: "a") == "k2" && inner.reads == 2)
         s.set(nil, account: "a")
         #expect(s.get(account: "a") == nil && !s.exists(account: "a"))
+    }
+}
+
+@Suite struct CostTests {
+    @Test func rebelTiers() {
+        let t = BrokerTariff.rebel
+        #expect(t.commission(200, venue: .euronextAmsterdamParis) == 1)
+        #expect(t.commission(1_000, venue: .euronextAmsterdamParis) == 2)
+        #expect(t.commission(2_000, venue: .euronextAmsterdamParis) == 6)
+        #expect(t.commission(2_000, venue: .euronextBrussels) == 3)
+        #expect(t.commission(10_000, venue: .euronextAmsterdamParis) == 10)
+        #expect(t.commission(15_000, venue: .euronextAmsterdamParis) == 20)
+        #expect(t.commission(50_000, venue: .euronextAmsterdamParis) == 50)
+        #expect(t.commission(5_000, venue: .xetra) == 15)
+        #expect(t.commission(5_000, venue: .london) == nil)
+        #expect(BrokerTariff.medirect.commission(50_000, venue: .xetra) == 0)
+    }
+
+    @Test func venues() {
+        #expect(Venue.of("SPYL.AS") == .euronextAmsterdamParis)
+        #expect(Venue.of("SXR8.XETRA") == .xetra)
+        #expect(Venue.of("ABI.BR") == .euronextBrussels)
+        #expect(Venue.of("CSPX.LSE") == .london)
+    }
+
+    @Test func tobRatesAndCaps() {
+        #expect(abs(TOBCategory.eea.tax(10_000) - 12) < 1e-9)
+        #expect(abs(TOBCategory.belgianRegistered.tax(10_000) - 132) < 1e-9)
+        #expect(TOBCategory.eea.tax(5_000_000) == 1_300)
+        #expect(TOBCategory.nonEEA.tax(1_000_000) == 1_600)
+    }
+
+    @Test func fullOrder() {
+        let info = InstrumentCostInfo(tob: .eea, tobVerified: true, spreadPercent: 0.1)
+        let c = CostCalculator.cost(amount: 10_000, side: .buy, symbol: "SPYL.AS", currency: "EUR", tariff: .rebel, info: info)
+        #expect(c.commission == 10 && abs(c.tob - 12) < 1e-9 && c.fx == 0 && abs(c.spread - 5) < 1e-9)
+        #expect(abs(c.total - 27) < 1e-9 && c.complete && c.notes.isEmpty)
+        let usd = CostCalculator.cost(amount: 10_000, side: .buy, symbol: "CSPX.AS", currency: "USD", tariff: .medirect, info: InstrumentCostInfo())
+        #expect(usd.fx == nil && !usd.complete && usd.notes.count == 2)
+    }
+}
+
+@Suite struct CapitalGainsTests {
+    let inst = Instrument(symbol: "SPYL.AS", providerID: "e")
+    func d(_ y: Int, _ m: Int = 6) -> Date { Calendar.utcGregorian.date(from: DateComponents(year: y, month: m, day: 15))! }
+    func trade(_ date: Date, _ k: Trade.Kind, _ q: Double, _ p: Double, basis: Double? = nil) -> Trade {
+        Trade(date: date, kind: k, instrument: inst, quantity: q, price: p, taxBasis: basis)
+    }
+
+    @Test func yearsExemptionAndCarryForward() throws {
+        let txs = [trade(d(2025), .buy, 1_000, 10), trade(d(2027), .sell, 500, 50), trade(d(2028), .sell, 100, 5)]
+        let sales = try PortfolioMath.ledger(txs, method: .fifo).sales
+        let ys = CapitalGainsTax.years(sales, rules: CapitalGainsRules(), through: 2028)
+        #expect(ys.map(\.year) == [2026, 2027, 2028])
+        #expect(ys[0].exemption == 10_000 && ys[0].net == 0)
+        #expect(ys[1].exemption == 11_000)                 // 2026 unused → +1,000
+        #expect(ys[1].gains == 20_000 && ys[1].taxable == 9_000)
+        #expect(CapitalGainsTax.tax(ys[1], rules: CapitalGainsRules()) == 900)
+        #expect(ys[2].exemption == 10_000 && ys[2].losses == 500)  // bonus used up in 2027
+    }
+
+    @Test func carryForwardCapsAtFifteen() {
+        let ys = CapitalGainsTax.years([], rules: CapitalGainsRules(), through: 2033)
+        #expect(ys.map(\.exemption) == [10_000, 11_000, 12_000, 13_000, 14_000, 15_000, 15_000, 15_000])
+    }
+
+    @Test func taxBasisAndPre2026() throws {
+        // Bought in 2024 at 10, worth 40 on 31 Dec 2025 (tax basis); sold in 2026 at 50.
+        // 10 units are sold in 2025, before the tax began; the other 90 in 2026.
+        let txs = [trade(d(2024), .buy, 100, 10, basis: 40), trade(d(2025, 9), .sell, 10, 20), trade(d(2026), .sell, 90, 50)]
+        let l = try PortfolioMath.ledger(txs, method: .fifo)
+        let s2026 = l.sales.first { Calendar.utcGregorian.component(.year, from: $0.date) == 2026 }!
+        #expect(s2026.gain == 3_600 && s2026.taxableGain == 900)
+        let ys = CapitalGainsTax.years(l.sales, rules: CapitalGainsRules(), through: 2026)
+        #expect(ys.count == 1 && ys[0].gains == 900)  // the 2025 sale is not counted
+    }
+
+    @Test func taxFreeUnits() {
+        let lots = [Lot(date: d(2026, 1), quantity: 100, unitCost: 10, unitTaxCost: 10),
+                    Lot(date: d(2026, 2), quantity: 100, unitCost: 30, unitTaxCost: 30)]
+        // At 20: first lot gains 10/unit, second loses 10/unit.
+        #expect(CapitalGainsTax.taxFreeUnits(lots: lots, price: 20, headroom: 500) == 200)  // all 200 → gain 0
+        #expect(CapitalGainsTax.taxFreeUnits(lots: lots, price: 20, headroom: -1) == 0)
+        let one = [Lot(date: d(2026), quantity: 1_000, unitCost: 10, unitTaxCost: 10)]
+        #expect(CapitalGainsTax.taxFreeUnits(lots: one, price: 30, headroom: 10_000) == 500)
+        #expect(CapitalGainsTax.taxFreeUnits(lots: one, price: 5, headroom: 0) == 1_000)
+    }
+
+    @Test func twoTaxpayers() {
+        var r = CapitalGainsRules()
+        r.taxpayers = 2
+        #expect(CapitalGainsTax.years([], rules: r, through: 2027).map(\.exemption) == [20_000, 22_000])
+    }
+}
+
+@Suite struct AlertTests {
+    @Test func priceAndEdgeTrigger() {
+        var rule = AlertRule(instrument: Instrument(symbol: "X", providerID: "d"), condition: .priceBelow(100))
+        func tick(_ p: Double) -> Bool {
+            let r = AlertEvaluator.read(rule.condition, price: p, previousClose: nil, closes: [])!
+            let (next, fired) = AlertEvaluator.step(rule, reading: r)
+            rule = next
+            return fired
+        }
+        #expect(tick(101) == false)
+        #expect(tick(99) == true)
+        #expect(tick(98) == false)   // still below: no repeat
+        #expect(tick(102) == false)  // re-arms
+        #expect(tick(97) == true)
+        rule.enabled = false
+        #expect(tick(150) == false && tick(50) == false)
+    }
+
+    @Test func dropFromHigh() {
+        let closes = (0..<300).map { 100 + Double($0) / 10 }  // high 129.9
+        let r = AlertEvaluator.read(.dropFromHigh(percent: 10, days: 252), price: 116, previousClose: 129.9, closes: closes)!
+        #expect(r.met)
+        #expect(!AlertEvaluator.read(.dropFromHigh(percent: 10, days: 252), price: 120, previousClose: nil, closes: closes)!.met)
+    }
+
+    @Test func movingAverageAndRSI() {
+        let closes = Array(repeating: 100.0, count: 199)
+        #expect(AlertEvaluator.read(.aboveAverage(days: 200), price: 110, previousClose: 100, closes: closes)!.met)
+        #expect(AlertEvaluator.read(.belowAverage(days: 200), price: 90, previousClose: 100, closes: closes)!.met)
+        #expect(AlertEvaluator.read(.aboveAverage(days: 200), price: 110, previousClose: 100, closes: Array(closes.prefix(50))) == nil)
+        let falling = (0..<40).map { 100 - Double($0) }
+        #expect(AlertEvaluator.read(.rsiBelow(30), price: 59, previousClose: 60, closes: falling)!.met)
+    }
+
+    @Test func dayChange() {
+        #expect(AlertEvaluator.read(.dayChangeBelow(percent: 3), price: 96, previousClose: 100, closes: [])!.met)
+        #expect(!AlertEvaluator.read(.dayChangeBelow(percent: 3), price: 98, previousClose: 100, closes: [])!.met)
+        #expect(AlertEvaluator.read(.dayChangeAbove(percent: 2), price: 98, previousClose: nil, closes: []) == nil)
+    }
+
+    @Test func conditionsRoundTrip() throws {
+        let rules = AlertCondition.Kind.allCases.map {
+            AlertRule(instrument: Instrument(symbol: "X", providerID: "d"), condition: .make($0, 50))
+        }
+        let back = try JSONDecoder.app.decode([AlertRule].self, from: JSONEncoder.app.encode(rules))
+        #expect(back == rules)
+    }
+}
+
+@Suite struct PersistenceTests {
+    @Test func olderFileStillLoads() throws {
+        // A data.json from before costs, tax and alerts existed.
+        let old = #"{"activeProviderID":"demo","chart":{"bollinger":false,"ema":20,"interval":"1D","macd":false,"rsi":true,"showVolume":true,"sma":50,"style":"Candles","vwap":false},"costMethod":"FIFO","providers":[{"extraFields":[],"id":"demo","kind":"demo","name":"Demo","values":{}}],"refreshSeconds":30,"transactions":[],"watchlists":[{"id":"6B1F8E9A-0D2C-4B8E-9C1A-2F3E4D5C6B7A","items":[],"name":"W"}]}"#
+        let d = try JSONDecoder.app.decode(AppData.self, from: Data(old.utf8))
+        #expect(d.watchlists.first?.name == "W" && d.alerts.isEmpty && d.tariffs.count == 2 && d.taxRules.rate == 0.10)
+    }
+
+    @Test func unreadableFileIsKept() throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("swa-store-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let store = AppDataStore(directory: dir)
+        try Data("{not json".utf8).write(to: store.url)
+        _ = store.load()
+        let files = try FileManager.default.contentsOfDirectory(atPath: dir.path)
+        #expect(files.contains { $0.hasPrefix("data.unreadable-") })
     }
 }

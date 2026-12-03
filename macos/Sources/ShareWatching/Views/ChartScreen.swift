@@ -94,6 +94,36 @@ struct ChartScreen: View {
         }
     }
 
+    enum ChartRange: String, CaseIterable, Identifiable {
+        case m3 = "3 months", m6 = "6 months", y1 = "1 year", y3 = "3 years", y5 = "5 years", max = "All history"
+        var id: String { rawValue }
+        var seconds: TimeInterval? {
+            switch self {
+            case .m3: 91 * 86_400
+            case .m6: 182 * 86_400
+            case .y1: 365 * 86_400
+            case .y3: 3 * 365 * 86_400
+            case .y5: 5 * 365 * 86_400
+            case .max: nil
+            }
+        }
+    }
+
+    /// Shows the bars that fall in the range, ending at the latest bar.
+    func show(_ r: ChartRange) {
+        let bars = computed.bars
+        guard let last = bars.last else { return }
+        let n: Int
+        if let s = r.seconds {
+            let from = last.time.addingTimeInterval(-s)
+            n = bars.count - (bars.firstIndex { $0.time >= from } ?? 0)
+        } else {
+            n = bars.count
+        }
+        visible = min(max(n, 20), max(bars.count, 20))
+        scrollX = max(0, bars.count - visible)
+    }
+
     func setVisible(_ n: Int) {
         let count = computed.bars.count
         let right = scrollX + visible
@@ -160,9 +190,21 @@ struct ChartScreen: View {
                 Toggle("MACD (12, 26, 9)", isOn: $model.data.chart.macd)
             } label: { Label("Indicators", systemImage: "waveform.path.ecg") }
 
+            Menu {
+                ForEach(ChartRange.allCases) { r in Button(r.rawValue) { show(r) } }
+            } label: { Label("Range", systemImage: "calendar") }
+                .help("Show the last 3 months … all history")
+
             Button { setVisible(visible * 2 / 3) } label: { Label("Zoom In", systemImage: "plus.magnifyingglass") }
             Button { setVisible(visible * 3 / 2) } label: { Label("Zoom Out", systemImage: "minus.magnifyingglass") }
             Button { Task { await load() } } label: { Label("Reload", systemImage: "arrow.clockwise") }
+            Button { model.costSheetFor = instrument } label: { Label("Order costs", systemImage: "eurosign.circle") }
+                .help("What buying or selling this costs at each broker, with taxes")
+            Button {
+                let p = model.quotes[instrument.id]?.price ?? computed.bars.last?.close ?? 0
+                model.editingAlert = AlertRule(instrument: instrument, condition: .priceBelow((p * 0.95).rounded()))
+            } label: { Label("Add alert", systemImage: "bell.badge") }
+                .help("Get a notification when a price or indicator condition is met")
         }
     }
 

@@ -57,9 +57,9 @@ public enum BarInterval: String, Codable, CaseIterable, Identifiable, Sendable, 
         case .m30: 30 * 86_400
         case .h1: 60 * 86_400
         case .h4: 180 * 86_400
-        case .d1: 2 * 365 * 86_400
-        case .w1: 8 * 365 * 86_400
-        case .mn1: 25 * 365 * 86_400
+        case .d1: 20 * 365 * 86_400
+        case .w1: 30 * 365 * 86_400
+        case .mn1: 40 * 365 * 86_400
         }
     }
 }

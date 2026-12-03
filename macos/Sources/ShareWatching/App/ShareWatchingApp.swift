@@ -9,7 +9,7 @@ struct ShareWatchingApp: App {
     @NSApplicationDelegateAdaptor(AppDelegate.self) private var delegate
 
     var body: some Scene {
-        WindowGroup("Share Watching") {
+        Window("Share Watching", id: "main") {
             ContentView()
                 .environment(model)
                 .frame(minWidth: 900, minHeight: 560)
@@ -28,6 +28,22 @@ struct ShareWatchingApp: App {
             }
         }
 
+        MenuBarExtra(isInserted: Binding(get: { model.data.keepRunningForAlerts && model.data.alerts.contains(where: \.enabled) },
+                                         set: { on in
+            // SwiftUI writes this back while drawing the scene; only a real removal (the user
+            // dragging the item off the menu bar) should change anything, or the write loops.
+            if !on && model.data.keepRunningForAlerts && model.data.alerts.contains(where: \.enabled) {
+                model.data.keepRunningForAlerts = false
+                model.alertsChanged()
+            }
+        })) {
+            MenuBarContent().environment(model)
+        } label: {
+            Image(systemName: model.data.alertEvents.first.map { Date.now.timeIntervalSince($0.date) < 3_600 } == true
+                  ? "bell.badge" : "chart.line.uptrend.xyaxis")
+        }
+        .menuBarExtraStyle(.window)
+
         Settings {
             SettingsView()
                 .environment(model)
@@ -38,10 +54,13 @@ struct ShareWatchingApp: App {
 
 /// A SwiftPM executable starts as a background process; make it a regular foreground app.
 final class AppDelegate: NSObject, NSApplicationDelegate {
+    /// Set by the model: true while enabled alerts should keep being checked with no window open.
+    nonisolated(unsafe) static var keepRunning = false
+
     func applicationDidFinishLaunching(_ notification: Notification) {
         NSApp.setActivationPolicy(.regular)
         NSApp.activate(ignoringOtherApps: true)
     }
 
-    func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { true }
+    func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { !Self.keepRunning }
 }
