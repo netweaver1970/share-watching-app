@@ -11,7 +11,8 @@ struct TaxView: View {
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 18) {
-                switch model.ledger {
+                // Belgian capital gains tax is in euro: foreign trades at each trade date's rate.
+                switch model.ledger(in: "EUR").ledger {
                 case .failure(let e):
                     Label(e.localizedDescription, systemImage: "exclamationmark.triangle").foregroundStyle(.red)
                 case .success(let ledger):
@@ -56,7 +57,7 @@ struct TaxView: View {
                     .font(.caption.bold()).foregroundStyle(.secondary)
                     ForEach(held) { p in
                         let lots = ledger.openLots[p.id] ?? []
-                        let price = model.quotes[p.id]?.price
+                        let price = model.quotes[p.id].flatMap { model.convert($0.price, from: p.instrument.currency, to: "EUR") }
                         GridRow {
                             Text(p.instrument.symbol).bold().gridColumnAlignment(.leading)
                             Text(p.quantity.formatted())

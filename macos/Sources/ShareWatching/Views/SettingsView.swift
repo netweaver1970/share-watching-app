@@ -26,6 +26,23 @@ struct GeneralSettings: View {
             Picker("Portfolio cost method", selection: $model.data.costMethod) {
                 ForEach(CostMethod.allCases) { Text($0.rawValue).tag($0) }
             }
+            Section("Currency") {
+                Picker("Base currency", selection: $model.data.baseCurrency) {
+                    ForEach(Currencies.common, id: \.self) { Text($0).tag($0) }
+                }
+                Toggle("Convert other currencies with ECB reference rates", isOn: $model.data.convertCurrencies)
+                Text("Portfolio totals, rebalancing and the monthly plan are in the base currency. Rates are the European Central Bank's daily reference rates: free, no key, and no requests from your data provider's allowance. Capital gains tax always uses euro.")
+                    .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                HStack {
+                    if let d = model.fx?.latestDay {
+                        Text("Rates of \(d.formatted(date: .abbreviated, time: .omitted)), \(model.fx!.days.count) days of history").foregroundStyle(.secondary)
+                    } else {
+                        Text("No rates loaded yet").foregroundStyle(.secondary)
+                    }
+                    Spacer()
+                    Button("Update Rates") { Task { await model.refreshFX(force: true) } }
+                }
+            }
             HStack {
                 Button("Clear bar cache") { Task { await model.cache.clear(); cleared = true } }
                 if cleared { Text("Cleared").foregroundStyle(.secondary) }

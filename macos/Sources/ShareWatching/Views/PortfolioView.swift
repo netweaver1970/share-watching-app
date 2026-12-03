@@ -56,20 +56,35 @@ struct PortfolioView: View {
                            quantity: 1, price: inst.flatMap { model.quotes[$0.id]?.price } ?? 0)
     }
 
+    /// Totals in the base currency: values at today's rate, costs at each trade's date.
     func summary(_ positions: [Position]) -> some View {
-        let value = positions.compactMap { $0.marketValue(model.quotes[$0.id]?.price) }.reduce(0, +)
-        let cost = positions.map(\.costBasis).reduce(0, +)
-        let realised = positions.map(\.realised).reduce(0, +)
+        let base = model.baseLedger
+        let basePositions: [String: Position] = (try? base.ledger.get()).map { Dictionary(uniqueKeysWithValues: $0.positions.map { ($0.id, $0) }) } ?? [:]
+        let priced = positions.filter { $0.quantity > 0 && model.quotes[$0.id] != nil && !base.missing.contains($0.id) }
+        let value = priced.compactMap { p in p.marketValue(model.quotes[p.id]?.price).flatMap { model.toBase($0, p.instrument.currency) } }.reduce(0, +)
+        let cost = priced.map { basePositions[$0.id]?.costBasis ?? $0.costBasis }.reduce(0, +)
+        let realised = positions.filter { !base.missing.contains($0.id) }.map { basePositions[$0.id]?.realised ?? $0.realised }.reduce(0, +)
         let missing = positions.filter { $0.quantity > 0 && model.quotes[$0.id] == nil }.count
+        let s = model.baseSign + " "
         return HStack(spacing: 28) {
-            stat("Market value", Fmt.money(value))
-            stat("Cost", Fmt.money(cost))
-            stat("Unrealised", Fmt.money(value - cost), Fmt.color(value - cost))
-            stat("Realised", Fmt.money(realised), Fmt.color(realised))
-            if missing > 0 {
-                Label("\(missing) without a price: not in the totals", systemImage: "exclamationmark.circle")
-                    .font(.caption).foregroundStyle(.orange)
+            stat("Market value", s + Fmt.money(value))
+            stat("Cost", s + Fmt.money(cost))
+            stat("Unrealised", s + Fmt.money(value - cost), Fmt.color(value - cost))
+            stat("Realised", s + Fmt.money(realised), Fmt.color(realised))
+            VStack(alignment: .leading, spacing: 2) {
+                if missing > 0 {
+                    Label("\(missing) without a price: not in the totals", systemImage: "exclamationmark.circle")
+                        .foregroundStyle(.orange)
+                }
+                if !base.missing.isEmpty {
+                    Label("\(base.missing.count) in a currency without an exchange rate: not in the totals", systemImage: "exclamationmark.circle")
+                        .foregroundStyle(.orange)
+                }
+                if !model.foreignCurrencies.isEmpty, model.data.convertCurrencies {
+                    Text("Other currencies converted at ECB rates: values at today's, costs at each trade's date.").foregroundStyle(.secondary)
+                }
             }
+            .font(.caption)
         }
     }
 
@@ -87,6 +102,10 @@ struct PortfolioView: View {
             TableColumn("Avg cost") { p in Text(Fmt.price(p.averageCost)).monospacedDigit() }
             TableColumn("Price") { p in Text(model.quotes[p.id].map { Fmt.price($0.price) } ?? "—").monospacedDigit() }
             TableColumn("Value") { p in Text(p.marketValue(model.quotes[p.id]?.price).map(Fmt.money) ?? "—").monospacedDigit() }
+            TableColumn("Value in \(model.data.baseCurrency)") { p in
+                Text(p.marketValue(model.quotes[p.id]?.price).flatMap { model.toBase($0, p.instrument.currency) }.map { model.baseSign + " " + Fmt.money($0) } ?? "—")
+                    .monospacedDigit()
+            }
             TableColumn("Unrealised") { p in
                 let price = model.quotes[p.id]?.price
                 Text([p.unrealised(price).map(Fmt.money), p.unrealisedPercent(price).map(Fmt.percent)].compactMap { $0 }.joined(separator: "  "))

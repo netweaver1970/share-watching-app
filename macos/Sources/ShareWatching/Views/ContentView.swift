@@ -151,9 +151,14 @@ struct WatchRow: View {
             Spacer()
             VStack(alignment: .trailing, spacing: 1) {
                 Text(q.map { Fmt.price($0.price) } ?? "—").monospacedDigit()
-                Text(q?.changePercent.map { Fmt.percent($0) } ?? "")
-                    .font(.caption).monospacedDigit()
-                    .foregroundStyle(Fmt.color(q?.changePercent))
+                HStack(spacing: 4) {
+                    if let q, let f = model.fxFactor(instrument.currency), f != 1 {
+                        Text("≈ \(model.baseSign) \(Fmt.price(q.price * f))").foregroundStyle(.secondary)
+                    }
+                    Text(q?.changePercent.map { Fmt.percent($0) } ?? "")
+                        .foregroundStyle(Fmt.color(q?.changePercent))
+                }
+                .font(.caption).monospacedDigit()
             }
         }
         .padding(.vertical, 2)
@@ -166,7 +171,7 @@ struct StatusBar: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 2) {
             ForEach(model.quoteErrors.sorted(by: { $0.key < $1.key }), id: \.key) { pid, err in
-                Label("\(model.config(pid)?.name ?? pid): \(err)", systemImage: "exclamationmark.triangle")
+                Label(pid == "fx" ? err : "\(model.config(pid)?.name ?? pid): \(err)", systemImage: "exclamationmark.triangle")
                     .foregroundStyle(.orange).lineLimit(2)
             }
             TradingBadge()

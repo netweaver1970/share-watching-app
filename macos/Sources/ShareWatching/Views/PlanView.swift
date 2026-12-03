@@ -53,7 +53,7 @@ struct PlanView: View {
             GridRow {
                 Text("Every month")
                 HStack {
-                    Text("€")
+                    Text(model.baseSign)
                     TextField("", value: plan.monthly, format: .number).frame(width: 90)
                     Text("on day").padding(.leading, 6)
                     Picker("", selection: plan.buyDay) { ForEach(1...28, id: \.self) { Text("\($0)").tag($0) } }
@@ -132,11 +132,11 @@ struct PlanView: View {
             case .done, .skipped:
                 let e = model.data.planLog.first { $0.month == month }
                 HStack {
-                    Text(state == .done ? "Done on \(e?.date.formatted(date: .abbreviated, time: .omitted) ?? "") — € \(Fmt.money(e?.invested ?? 0)) invested." : "Skipped this month.")
+                    Text(state == .done ? "Done on \(e?.date.formatted(date: .abbreviated, time: .omitted) ?? "") — \(model.baseSign) \(Fmt.money(e?.invested ?? 0)) invested." : "Skipped this month.")
                     Button("Undo") { model.undoPlanMonth() }.controlSize(.small)
                 }
             case .upcoming, .due:
-                Text("To invest: € \(Fmt.money(cash))" + (carry > 0.005 ? " (€ \(Fmt.money(plan.monthly)) plus € \(Fmt.money(carry)) left over from earlier months)" : ""))
+                Text("To invest: \(model.baseSign) \(Fmt.money(cash))" + (carry > 0.005 ? " (\(model.baseSign) \(Fmt.money(plan.monthly)) plus \(model.baseSign) \(Fmt.money(carry)) left over from earlier months)" : ""))
                 if orders.isEmpty {
                     Text(model.data.targets.values.contains { $0 > 0 } ? "Waiting for prices…" : "Set a target mix first.").foregroundStyle(.secondary)
                 } else {
@@ -154,11 +154,11 @@ struct PlanView: View {
                                 }
                                 .gridColumnAlignment(.leading)
                                 Text(o.units.formatted())
-                                Text(Fmt.price(o.price) + (model.quotes[o.id] == nil ? "*" : ""))
+                                Text(Fmt.price(o.nativePrice) + (o.fx != 1 ? " " + Currencies.major(o.instrument.currency).code : "") + (model.quotes[o.id] == nil ? "*" : ""))
                                 Text(Fmt.price(o.limit)).help("About 0.2% above the last price: check the ask before you order")
-                                Text("€ " + Fmt.money(o.amount))
-                                Text((o.cost.complete ? "€ " : "≥ € ") + Fmt.money(o.cost.total))
-                                Text("€ " + Fmt.money(o.amount + o.cost.total)).bold()
+                                Text(model.baseSign + " " + Fmt.money(o.amount))
+                                Text((o.cost.complete ? model.baseSign + " " : "≥ " + model.baseSign + " ") + Fmt.money(o.cost.total))
+                                Text(model.baseSign + " " + Fmt.money(o.amount + o.cost.total)).bold()
                             }
                             .monospacedDigit()
                         }
@@ -166,7 +166,7 @@ struct PlanView: View {
                     .padding(12)
                     .background(.quaternary.opacity(0.4), in: RoundedRectangle(cornerRadius: 8))
                     HStack(spacing: 16) {
-                        Text("Left over: € \(Fmt.money(max(0, cash - spent))) (carried to next month)").foregroundStyle(.secondary)
+                        Text("Left over: \(model.baseSign) \(Fmt.money(max(0, cash - spent))) (carried to next month)").foregroundStyle(.secondary)
                         if orders.contains(where: { model.quotes[$0.id] == nil }) {
                             Text("* last close: no live price right now").font(.caption).foregroundStyle(.orange)
                         }
@@ -193,7 +193,7 @@ struct PlanView: View {
             if !months.isEmpty {
                 Text("Earlier months").font(.headline)
                 let done = model.data.planLog.filter { $0.status == .done && months.contains($0.month) }
-                Text("\(done.count) of \(months.count) done · € \(Fmt.money(done.map(\.invested).reduce(0, +))) invested through the plan")
+                Text("\(done.count) of \(months.count) done · \(model.baseSign) \(Fmt.money(done.map(\.invested).reduce(0, +))) invested through the plan")
                     .font(.callout).foregroundStyle(.secondary)
                 ForEach(Array(months), id: \.self) { m in
                     let e = model.data.planLog.first { $0.month == m }
@@ -201,7 +201,7 @@ struct PlanView: View {
                         Text(monthName(m)).frame(width: 140, alignment: .leading)
                         Text(e?.status.rawValue ?? "Missed").foregroundStyle(e == nil ? .orange : e!.status == .done ? .green : .secondary)
                             .frame(width: 70, alignment: .leading)
-                        if let e, e.status == .done { Text("€ " + Fmt.money(e.invested)).monospacedDigit() }
+                        if let e, e.status == .done { Text(model.baseSign + " " + Fmt.money(e.invested)).monospacedDigit() }
                     }
                     .font(.callout)
                 }

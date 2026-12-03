@@ -35,6 +35,9 @@ final class AppModel {
     private var dailyHistory: [String: (at: Date, bars: [Bar], includesToday: Bool)] = [:]
     /// Bumped on every secret change: Keychain reads are not observable, this makes views refresh.
     var secretsRevision = 0
+    /// ECB exchange rates (cached on disk; nil until first loaded).
+    var fx: FXTable?
+    private var fxFetching = false
 
     let secrets: any SecretStore
     let cache: BarCache
@@ -51,6 +54,7 @@ final class AppModel {
         // Settings from before the indicator builder: convert once, so the specs keep stable ids.
         if data.chart.indicators == nil { data.chart.indicators = data.chart.specs }
         if let first = data.watchlists.first?.items.first { selection = .instrument(first.id) }
+        fx = Self.loadFXCache()
         startRefreshing()
         AppDelegate.keepRunning = needsBackground
         if !data.alerts.isEmpty || planReminders { Notifier.shared.requestAuthorization() }
@@ -178,12 +182,94 @@ final class AppModel {
         try await bars(for: inst, interval: .d1)
     }
 
-    /// Value of each holding at the live price (nil without a quote).
+    /// Value of each holding in the base currency at the live price (cost when there is no quote).
     func holdingValues() -> [String: Double] {
         guard case .success(let ps) = positions else { return [:] }
         var out: [String: Double] = [:]
-        for p in ps where p.quantity > 0 { out[p.id] = p.marketValue(quotes[p.id]?.price) ?? p.costBasis }
+        for p in ps where p.quantity > 0 {
+            if let v = p.marketValue(quotes[p.id]?.price) { out[p.id] = toBase(v, p.instrument.currency) ?? v }
+            else { out[p.id] = baseLedgerPositions[p.id]?.costBasis ?? p.costBasis }
+        }
         return out
+    }
+
+    // MARK: currencies
+
+    var baseSign: String { Currencies.symbol(data.baseCurrency) }
+
+    /// Base currency per unit of `currency` (quoted units, e.g. pence), at `date` or now; nil when unknown.
+    func fxFactor(_ currency: String, on date: Date? = nil) -> Double? {
+        if currency.isEmpty { return 1 }
+        let a = Currencies.major(currency), b = Currencies.major(data.baseCurrency)
+        if a.code == b.code { return a.factor / b.factor }
+        guard data.convertCurrencies else { return nil }
+        return fx?.factor(from: currency, to: data.baseCurrency, on: date)
+    }
+
+    /// Any currency to any other (e.g. to euro for tax); nil without a rate.
+    func convert(_ amount: Double, from: String, to: String, on date: Date? = nil) -> Double? {
+        if from.isEmpty { return amount }
+        let a = Currencies.major(from), b = Currencies.major(to)
+        if a.code == b.code { return amount * a.factor / b.factor }
+        guard data.convertCurrencies else { return nil }
+        return fx?.factor(from: from, to: to, on: date).map { amount * $0 }
+    }
+
+    func toBase(_ amount: Double, _ currency: String, on date: Date? = nil) -> Double? {
+        fxFactor(currency, on: date).map { amount * $0 }
+    }
+
+    /// Listings whose currency differs from the base.
+    var foreignCurrencies: Set<String> {
+        let base = Currencies.major(data.baseCurrency).code
+        return Set(knownInstruments.map(\.currency).filter { !$0.isEmpty && Currencies.major($0).code != base })
+    }
+
+    /// The ledger with every trade in the base currency at its date's rate (totals).
+    var baseLedger: (ledger: Result<Ledger, Error>, missing: Set<String>) { ledger(in: data.baseCurrency) }
+
+    /// The ledger with every trade converted to `currency` at its date's rate (tax: always euro).
+    func ledger(in currency: String) -> (ledger: Result<Ledger, Error>, missing: Set<String>) {
+        let target = Currencies.major(currency).code
+        let foreign = data.transactions.filter { !$0.instrument.currency.isEmpty && Currencies.major($0.instrument.currency).code != target }
+        guard !foreign.isEmpty else { return (ledger, []) }
+        guard let fx, data.convertCurrencies else { return (ledger, Set(foreign.map(\.instrument.id))) }
+        let c = PortfolioMath.converted(data.transactions, to: currency, fx: fx)
+        return (Result { try PortfolioMath.ledger(c.trades, method: data.costMethod) }, c.missing)
+    }
+
+    private var baseLedgerPositions: [String: Position] {
+        guard case .success(let l) = baseLedger.ledger else { return [:] }
+        return Dictionary(uniqueKeysWithValues: l.positions.map { ($0.id, $0) })
+    }
+
+    static var fxCacheURL: URL {
+        FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0].appendingPathComponent("ShareWatching/fx.json")
+    }
+
+    static func loadFXCache() -> FXTable? {
+        try? JSONDecoder.app.decode(FXTable.self, from: Data(contentsOf: fxCacheURL))
+    }
+
+    /// Fetches ECB rates when needed: the full history (back to 1999) once a week, the latest day
+    /// every six hours, and only while some listing is in another currency than the base.
+    func refreshFX(force: Bool = false) async {
+        guard data.convertCurrencies, !fxFetching, force || !foreignCurrencies.isEmpty else { return }
+        let now = Date.now
+        let needHistory = fx == nil || (fx?.days.count ?? 0) < 1_000 || now.timeIntervalSince(fx!.fetched) > 7 * 86_400
+        guard force || needHistory || now.timeIntervalSince(fx!.fetched) > 6 * 3_600 else { return }
+        fxFetching = true
+        defer { fxFetching = false }
+        do {
+            let fresh = try await ECBRates.fetch(needHistory ? ECBRates.history : ECBRates.daily)
+            let table = needHistory ? fresh : (fx ?? FXTable()).merged(fresh)
+            fx = table
+            quoteErrors["fx"] = nil
+            try? FileManager.default.createDirectory(at: Self.fxCacheURL.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try? JSONEncoder.app.encode(table).write(to: Self.fxCacheURL, options: .atomic)
+        } catch {
+            quoteErrors["fx"] = "Exchange rates (ECB): \(error.localizedDescription)"
+        }
     }
 
     func supportedIntervals(for inst: Instrument) -> [BarInterval] {
@@ -198,6 +284,7 @@ final class AppModel {
             while !Task.isCancelled {
                 await self?.refreshQuotes()
                 self?.checkPlan()
+                await self?.refreshFX()
                 let secs = self?.data.refreshSeconds ?? 30
                 try? await Task.sleep(for: .seconds(max(2, secs)))
             }
@@ -370,15 +457,18 @@ extension AppModel {
         guard let plan = data.plan else { return [] }
         let values = holdingValues()
         let ids = data.targets.filter { $0.value > 0 }.map(\.key)
-        var instruments: [String: Instrument] = [:], prices: [String: Double] = [:]
+        var instruments: [String: Instrument] = [:], prices: [String: Double] = [:], fx: [String: Double] = [:]
         for id in ids {
             instruments[id] = instrument(id)
-            prices[id] = quotes[id]?.price ?? fallbackPrices[id]
+            // Orders are worked out in the base currency; the order keeps the rate to show the listing's price.
+            let f = instruments[id].flatMap { fxFactor($0.currency) } ?? 1
+            fx[id] = f
+            prices[id] = (quotes[id]?.price ?? fallbackPrices[id]).map { $0 * f }
         }
         let holdings = Set(ids).union(values.keys).map { RebalanceHolding(id: $0, value: values[$0] ?? 0, target: data.targets[$0] ?? 0) }
         return PlanEngine.orders(cash: cash, holdings: holdings, instruments: instruments, prices: prices,
                                  tariff: planTariff, info: { self.data.costInfo(for: $0) },
-                                 wholeUnits: plan.wholeUnits, minOrder: data.rebalanceMinOrder)
+                                 wholeUnits: plan.wholeUnits, minOrder: data.rebalanceMinOrder, fx: fx)
     }
 
     var planMonth: String { PlanEngine.monthKey(.now) }
@@ -413,7 +503,7 @@ extension AppModel {
         data.planLog.sort { $0.month > $1.month }
         if status == .done && addToPortfolio {
             for o in orders {
-                data.transactions.append(Trade(date: .now, kind: .buy, instrument: o.instrument, quantity: o.units, price: o.price,
+                data.transactions.append(Trade(date: .now, kind: .buy, instrument: o.instrument, quantity: o.units, price: o.nativePrice,
                                                fees: o.cost.total, note: "Monthly plan \(month): estimated price and fees, correct them from your broker's note"))
             }
         }

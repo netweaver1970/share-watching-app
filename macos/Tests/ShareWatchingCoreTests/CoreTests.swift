@@ -942,3 +942,36 @@ final class FakeHTTP: @unchecked Sendable {
         #expect(d.chart(for: "A").specs.count == 1)
     }
 }
+
+@Suite struct FXTests {
+    let xml = """
+    <gesmes:Envelope><Cube><Cube time='2026-12-01'><Cube currency='USD' rate='1.0500'/><Cube currency='GBP' rate='0.8400'/></Cube>
+    <Cube time='2026-12-02'><Cube currency='USD' rate='1.0000'/><Cube currency='GBP' rate='0.8000'/></Cube></Cube></gesmes:Envelope>
+    """
+
+    @Test func parsesAndCrossesThroughTheEuro() throws {
+        let t = ECBRates.parse(xml)
+        #expect(t.days.count == 2)
+        #expect(t.factor(from: "USD", to: "EUR") == 1)                     // latest: 1 USD per EUR
+        #expect(t.factor(from: "EUR", to: "EUR") == 1)
+        let d1 = TimeFormat.date.parse("2026-12-01")!
+        #expect(abs(t.factor(from: "USD", to: "EUR", on: d1)! - 1 / 1.05) < 1e-12)
+        // Pence: 1000 GBX = 10 GBP = 12.5 EUR at 0.80.
+        #expect(abs(1000 * t.factor(from: "GBX", to: "EUR")! - 12.5) < 1e-9)
+        #expect(abs(t.factor(from: "GBP", to: "USD")! - 1.25) < 1e-12)
+        #expect(t.factor(from: "XYZ", to: "EUR") == nil)
+        // Before the first day: the first day's rates; after the last: the last.
+        #expect(t.factor(from: "USD", to: "EUR", on: d1.addingTimeInterval(-86_400 * 5)) == t.factor(from: "USD", to: "EUR", on: d1))
+    }
+
+    @Test func tradesConvertAtTheirDate() {
+        let t = ECBRates.parse(xml)
+        let inst = Instrument(symbol: "CSPX.AS", currency: "USD", providerID: "p")
+        let buy = Trade(date: TimeFormat.date.parse("2026-12-01")!, kind: .buy, instrument: inst, quantity: 2, price: 105, fees: 3)
+        let (c, missing) = PortfolioMath.converted([buy], to: "EUR", fx: t)
+        #expect(missing.isEmpty)
+        #expect(abs(c[0].price - 100) < 1e-9 && c[0].fees == 3)
+        let odd = Trade(date: .now, kind: .buy, instrument: Instrument(symbol: "X", currency: "XYZ", providerID: "p"), quantity: 1, price: 1)
+        #expect(PortfolioMath.converted([odd], to: "EUR", fx: t).missing == ["p:X"])
+    }
+}

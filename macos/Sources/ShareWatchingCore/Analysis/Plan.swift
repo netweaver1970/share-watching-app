@@ -42,10 +42,15 @@ public struct PlanOrder: Identifiable, Sendable {
     public var units: Double
     public var price: Double
     public var cost: OrderCost
+    /// Base currency per unit of the listing's currency (1 when they are the same).
+    public var fx: Double = 1
     public var id: String { instrument.id }
+    /// In the base currency.
     public var amount: Double { units * price }
-    /// A limit a little above the last price, so the order fills without paying any spread spike.
-    public var limit: Double { (price * 1.002 * 100).rounded(.up) / 100 }
+    /// The price in the listing's own currency, as the broker shows it.
+    public var nativePrice: Double { fx > 0 ? price / fx : price }
+    /// A limit a little above the last price (listing currency), so the order fills without paying a spread spike.
+    public var limit: Double { (nativePrice * 1.002 * 100).rounded(.up) / 100 }
 }
 
 public enum PlanState: Equatable, Sendable {
@@ -108,7 +113,8 @@ public enum PlanEngine {
     /// the most underweight holding first.
     public static func orders(cash: Double, holdings: [RebalanceHolding], instruments: [String: Instrument],
                               prices: [String: Double], tariff: BrokerTariff,
-                              info: (Instrument) -> InstrumentCostInfo, wholeUnits: Bool, minOrder: Double) -> [PlanOrder] {
+                              info: (Instrument) -> InstrumentCostInfo, wholeUnits: Bool, minOrder: Double,
+                              fx: [String: Double] = [:]) -> [PlanOrder] {
         let lines = Rebalancer.plan(holdings, cash: cash, minOrder: minOrder)
         func cost(_ inst: Instrument, _ amount: Double) -> OrderCost {
             CostCalculator.cost(amount: amount, side: .buy, symbol: inst.symbol, currency: inst.currency, tariff: tariff, info: info(inst))
@@ -120,7 +126,7 @@ public enum PlanEngine {
             for _ in 0..<3 { budget = l.buy - cost(inst, budget).total }
             var units = max(0, budget / p)
             if wholeUnits { units = units.rounded(.down) }
-            orders.append(PlanOrder(instrument: inst, units: units, price: p, cost: cost(inst, units * p)))
+            orders.append(PlanOrder(instrument: inst, units: units, price: p, cost: cost(inst, units * p), fx: fx[l.id] ?? 1))
         }
         guard wholeUnits else { return orders.filter { $0.units > 0 } }
         // Spend what whole units left over: one more unit where it fits, most underweight first.

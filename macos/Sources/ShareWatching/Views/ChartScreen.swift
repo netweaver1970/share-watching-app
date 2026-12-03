@@ -283,6 +283,10 @@ struct ChartScreen: View {
                         .foregroundStyle(Fmt.color(c)).monospacedDigit()
                 }
                 if q.delayed { Text("delayed").font(.caption).foregroundStyle(.secondary) }
+                if let f = model.fxFactor(instrument.currency), f != 1 {
+                    Text("≈ \(model.baseSign) \(Fmt.price(q.price * f))").foregroundStyle(.secondary).monospacedDigit()
+                        .help("\(instrument.currency) converted at the ECB reference rate")
+                }
             }
             Spacer()
             if let i = hover ?? (computed.bars.isEmpty ? nil : computed.bars.count - 1), computed.bars.indices.contains(i) {

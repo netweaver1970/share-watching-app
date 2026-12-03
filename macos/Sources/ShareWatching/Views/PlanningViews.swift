@@ -144,11 +144,11 @@ struct RebalanceView: View {
                     .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                 HStack(spacing: 18) {
                     HStack {
-                        Text("New cash €")
+                        Text("New cash \(model.baseSign)")
                         TextField("", value: $cash, format: .number).frame(width: 100)
                     }
                     HStack {
-                        Text("Skip orders below €")
+                        Text("Skip orders below \(model.baseSign)")
                         TextField("", value: $model.data.rebalanceMinOrder, format: .number).frame(width: 70)
                     }
                     Picker("Broker", selection: $model.data.activeTariffID) {
@@ -176,16 +176,17 @@ struct RebalanceView: View {
                         ForEach(ids, id: \.self) { id in
                             let inst = model.instrument(id)
                             let l = byID[id]
-                            let price = model.quotes[id]?.price
+                            // In the base currency, like the amounts.
+                            let price = model.quotes[id].flatMap { q in inst.flatMap { model.toBase(q.price, $0.currency) } }
                             GridRow {
                                 Text(inst?.symbol ?? id).bold().gridColumnAlignment(.leading)
-                                Text("€ " + Fmt.money(values[id] ?? 0))
+                                Text(model.baseSign + " " + Fmt.money(values[id] ?? 0))
                                 Text(pct(l?.weight))
                                 TextField("", value: Binding(get: { model.data.targets[id] ?? 0 }, set: { model.data.targets[id] = $0 }), format: .number)
                                     .frame(width: 60).multilineTextAlignment(.trailing)
                                 Text(l.map { ($0.drift >= 0 ? "+" : "") + $0.drift.formatted(.number.precision(.fractionLength(1))) + " pt" } ?? "—")
                                     .foregroundStyle(abs(l?.drift ?? 0) > 5 ? .orange : .secondary)
-                                Text(l.map { $0.buy > 0 ? "€ " + Fmt.money($0.buy) : "—" } ?? "—").bold()
+                                Text(l.map { $0.buy > 0 ? model.baseSign + " " + Fmt.money($0.buy) : "—" } ?? "—").bold()
                                 Text(l.flatMap { b in price.map { b.buy > 0 ? (b.buy / $0).formatted(.number.precision(.fractionLength(1))) : "—" } } ?? "—")
                                 Text(orderCost(l?.buy ?? 0, inst, tariff))
                                 Text(pct(l?.weightAfter))
@@ -218,7 +219,7 @@ struct RebalanceView: View {
         guard amount > 0, let inst else { return "—" }
         let c = CostCalculator.cost(amount: amount, side: .buy, symbol: inst.symbol, currency: inst.currency,
                                     tariff: tariff, info: model.data.costInfo(for: inst))
-        return (c.complete ? "€ " : "≥ € ") + Fmt.money(c.total)
+        return (c.complete ? model.baseSign + " " : "≥ " + model.baseSign + " ") + Fmt.money(c.total)
     }
 }
 

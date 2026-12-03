@@ -98,6 +98,9 @@ public struct AppData: Codable, Sendable {
     public var chartSetups: [NamedChartSetup] = []
     /// Chart windows open at the last quit (an instrument id, or "@follow"), reopened at launch.
     public var chartWindows: [String] = []
+    /// Totals, rebalancing and the plan in this currency; other listings converted at ECB rates.
+    public var baseCurrency = "EUR"
+    public var convertCurrencies = true
 
     public static var initial: AppData {
         let demo = ProviderConfiguration(id: "demo", kind: ProviderRegistry.demo, name: "Demo (synthetic)")
@@ -139,6 +142,8 @@ extension AppData {
         symbolCharts = (try? c.decodeIfPresent([String: ChartSettings].self, forKey: .symbolCharts)) ?? [:]
         chartSetups = (try? c.decodeIfPresent([NamedChartSetup].self, forKey: .chartSetups)) ?? []
         chartWindows = (try? c.decodeIfPresent([String].self, forKey: .chartWindows)) ?? []
+        baseCurrency = try c.decodeIfPresent(String.self, forKey: .baseCurrency) ?? "EUR"
+        convertCurrencies = try c.decodeIfPresent(Bool.self, forKey: .convertCurrencies) ?? true
     }
 
     /// The chart setup a symbol is shown with: its own, or the general one.
