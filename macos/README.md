@@ -34,7 +34,7 @@ investor who saves monthly into a few ETFs.
 | Advisor | — | **Advisor**: next steps (buy, hold, trim, use the tax allowance) from your portfolio, target mix, monthly plan and preferences, with an optional **second opinion from a language model** (Claude, OpenAI, Gemini, Mistral, or a local Ollama model, your own API key in the Keychain; the page shows exactly what is sent) |
 | Saving plan | — | **Monthly plan**: amount, buy day and broker; each month the orders to place (whole units, with costs), a reminder while the market is open, and a log |
 | Costs and taxes | — | Order costs per broker (Belgian stock exchange tax, commission, currency fee, spread), Belgian capital gains tax with the yearly allowance, rebalancing, compare, and a saving-plan backtest |
-| Trading | — | **Trade** from the app through one broker interface: a **practice broker** (practice money against the app's quotes), an **order ticket** for brokers without an order API (Me.direct preset: the app prepares the order, you place it and record the execution), and **Saxo Bank OpenAPI** (sign-in in your browser, SIM test environment first). Executions can be booked into the Portfolio |
+| Trading | — | **Trade** from the app through one broker interface: a **practice broker** (practice money against the app's quotes), an **order ticket** for brokers without an order API (for any bank in the list, MeDirect ready-made: the app prepares the order, you place it and record the execution), and **Saxo Bank OpenAPI** (sign-in in your browser, SIM test environment first). Executions can be booked into the Portfolio |
 | Alerts | Trigger notifications | Price and indicator alerts, also from the menu bar when the window is closed |
 
 What both have: watchlists, candles to Renko and Kagi, base-currency conversion, a transaction
@@ -66,13 +66,17 @@ All screenshots use the built-in demo feed (synthetic prices).
   layers with visibility, order, opacity, icon and lock.
 - Trigger events list and notifications; price and indicator alerts.
 - Portfolio: buys, sells, dividends, cash deposits and withdrawals, interest, costs and splits
+  (with split suggestions from the provider), each with the bank or broker it is at; FIFO or average cost; CSV import and export.
 - Target allocation: your own groups (US shares, Europe, gold, cash, money held elsewhere…) with a target share each,
   the drift from it, and a what-if: price moves, money in or out, buying or rebalancing towards the targets, other targets
-  (once a group with ETFs has a target, Rebalance, the monthly plan and the advisor work over the groups)
-  (with split suggestions from the provider); FIFO or average cost; CSV import and export.
+  (once a group with ETFs has a target, Rebalance, the monthly plan and the advisor work over the groups).
+- Asset mix and risk: each holding's split over shares, bonds, gold and cash (guessed from its name, editable), the
+  split of everything, the risk level it amounts to next to your profile, and what is held at each bank.
+- Banks and brokers: one list for the whole app (Belfius Re=Bel, MeDirect, Saxo Bank built in, your own added),
+  each with its price sheet.
 - Base currency with ECB rates; order costs per broker; Belgian capital gains tax; rebalancing;
   compare; saving-plan backtest; monthly plan; advisor.
-- Trading: practice broker, order tickets (Me.direct), Saxo Bank OpenAPI (SIM and live); orders are
+- Trading: practice broker, order tickets for any bank in the list, Saxo Bank OpenAPI (SIM and live); orders are
   followed until filled and can be booked into the Portfolio.
 - EODHD: plan detection without spending calls, a request planner (priorities, de-duplication,
   pacing, back-off, a reserve of the daily allowance), the calls left in the status bar.
