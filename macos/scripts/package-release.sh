@@ -8,9 +8,10 @@ cd "$(dirname "$0")/.."
 VERSION="${1:-$(sed -n 's/.*CFBundleShortVersionString<\/key><string>\([^<]*\).*/\1/p' scripts/make-app.sh)}"
 swift build -c release --arch arm64 --arch x86_64
 BIN="$(swift build -c release --arch arm64 --arch x86_64 --show-bin-path)/ShareWatching"
-UNIVERSAL_BIN="$BIN" scripts/make-app.sh
+OUT=build/release  # not build/: the app you run from there stays as it is
+UNIVERSAL_BIN="$BIN" OUT="$OUT" scripts/make-app.sh
 ZIP="build/ShareWatching-macOS-$VERSION.zip"
 rm -f "$ZIP"
-ditto -c -k --keepParent "build/Share Watching.app" "$ZIP"
-lipo -archs "build/Share Watching.app/Contents/MacOS/ShareWatching"
+ditto -c -k --keepParent "$OUT/Share Watching.app" "$ZIP"
+lipo -archs "$OUT/Share Watching.app/Contents/MacOS/ShareWatching"
 shasum -a 256 "$ZIP"

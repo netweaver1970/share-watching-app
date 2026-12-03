@@ -8,7 +8,8 @@ else
   swift build -c release
   BIN="$(swift build -c release --show-bin-path)/ShareWatching"
 fi
-APP="build/Share Watching.app"
+OUT="${OUT:-build}"  # package-release.sh builds elsewhere, so a running copy in build/ is left alone
+APP="$OUT/Share Watching.app"
 rm -rf "$APP"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
 cp "$BIN" "$APP/Contents/MacOS/ShareWatching"
@@ -21,8 +22,8 @@ cat > "$APP/Contents/Info.plist" <<PLIST
   <key>CFBundleIdentifier</key><string>com.sharewatching.mac</string>
   <key>CFBundleExecutable</key><string>ShareWatching</string>
   <key>CFBundlePackageType</key><string>APPL</string>
-  <key>CFBundleShortVersionString</key><string>0.1.0</string>
-  <key>CFBundleVersion</key><string>1</string>
+  <key>CFBundleShortVersionString</key><string>0.2.0</string>
+  <key>CFBundleVersion</key><string>2</string>
   <key>LSMinimumSystemVersion</key><string>14.0</string>
   <key>LSApplicationCategoryType</key><string>public.app-category.finance</string>
   <key>NSHighResolutionCapable</key><true/>
