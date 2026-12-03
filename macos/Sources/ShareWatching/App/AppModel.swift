@@ -29,6 +29,9 @@ final class AppModel {
     /// Instrument to open the order-cost sheet for, and the alert being edited.
     var costSheetFor: Instrument?
     var editingAlert: AlertRule?
+    /// Drawing being placed on the chart: the tool and the points clicked so far.
+    var drawTool: DrawTool? { didSet { drawPending = [] } }
+    var drawPending: [DrawingAnchor] = []
     private var dailyHistory: [String: (at: Date, bars: [Bar], includesToday: Bool)] = [:]
     /// Bumped on every secret change: Keychain reads are not observable, this makes views refresh.
     var secretsRevision = 0

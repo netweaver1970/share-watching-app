@@ -79,6 +79,8 @@ public struct AppData: Codable, Sendable {
     public var planLog: [PlanMonth] = []
     /// Month ("2026-12") whose buy-day reminder was sent.
     public var planRemindedMonth: String?
+    /// Chart drawings by Instrument.id.
+    public var drawings: [String: [Drawing]] = [:]
 
     public static var initial: AppData {
         let demo = ProviderConfiguration(id: "demo", kind: ProviderRegistry.demo, name: "Demo (synthetic)")
@@ -116,6 +118,7 @@ extension AppData {
         plan = try? c.decodeIfPresent(InvestmentPlan.self, forKey: .plan)
         planLog = (try? c.decodeIfPresent([PlanMonth].self, forKey: .planLog)) ?? []
         planRemindedMonth = try c.decodeIfPresent(String.self, forKey: .planRemindedMonth)
+        drawings = (try? c.decodeIfPresent([String: [Drawing]].self, forKey: .drawings)) ?? [:]
     }
 
     public func costInfo(for inst: Instrument) -> InstrumentCostInfo { costInfo[inst.id] ?? InstrumentCostInfo() }

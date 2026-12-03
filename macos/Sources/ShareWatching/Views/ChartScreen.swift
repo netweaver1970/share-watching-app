@@ -110,6 +110,16 @@ struct ChartScreen: View {
     @State private var zoomBase: Int?
     @State private var paneWidth: CGFloat = 800
     @State private var priceHeight: CGFloat = 400
+    /// Drawing being placed: the tool and the points clicked so far.
+    var drawTool: DrawTool? {
+        get { model.drawTool }
+        nonmutating set { model.drawTool = newValue }
+    }
+    var pending: [DrawingAnchor] {
+        get { model.drawPending }
+        nonmutating set { model.drawPending = newValue }
+    }
+    @State var hoverPrice: Double?
 
     /// Swift Charts only draws fixed-width marks on a numeric axis, so bar width follows the zoom.
     var barWidth: CGFloat { max(1, (paneWidth - 60) / CGFloat(visible + 2) * 0.72) }
@@ -120,6 +130,16 @@ struct ChartScreen: View {
         @Bindable var model = model
         VStack(spacing: 0) {
             header
+            if let tool = drawTool {
+                HStack {
+                    Image(systemName: tool.systemImage)
+                    Text("\(tool.rawValue): click \(tool.points - pending.count == 1 ? (tool.points == 1 ? "a point" : "the second point") : "the first point") on the price chart.")
+                    Spacer()
+                    Button("Cancel") { cancelDrawing() }.keyboardShortcut(.cancelAction)
+                }
+                .font(.callout).padding(.horizontal, 14).padding(.vertical, 5)
+                .background(Color.accentColor.opacity(0.12))
+            }
             Divider()
             if let error {
                 ContentUnavailableView("No data", systemImage: "exclamationmark.triangle", description: Text(error))
@@ -143,10 +163,13 @@ struct ChartScreen: View {
                     Text("Context").tag("context")
                     Text("Indicators").tag("indicators")
                     Text("Triggers").tag("triggers")
+                    Text("Drawings").tag("drawings")
                 }
                 .pickerStyle(.segmented).labelsHidden().padding(.horizontal, 14).padding(.top, 10)
                 if inspectorTab == "indicators" {
                     IndicatorBuilder(instrument: instrument)
+                } else if inspectorTab == "drawings" {
+                    DrawingList(instrument: instrument)
                 } else if inspectorTab == "triggers" {
                     TriggerBuilder(instrument: instrument, bars: computed.base, outputs: computed.allOutputs, interval: settings.interval)
                 } else {
@@ -157,14 +180,13 @@ struct ChartScreen: View {
         }
         .toolbar { toolbar }
         .task(id: LoadKey(instrument: instrument.id, interval: settings.interval)) { await load() }
-        .onChange(of: settings) {
-            let before = computed.bars.count
-            computed = Computed(raw: raw, settings: settings)
+        .onChange(of: settings) { old, new in
+            computed = Computed(raw: raw, settings: new)
             // Renko and Kagi have far fewer bars than time charts: show the latest ones again.
-            if computed.bars.count != before {
+            if old.style.timeless != new.style.timeless || old.renkoBox != new.renkoBox || old.kagiPercent != new.kagiPercent {
                 let n = computed.bars.count
-                visible = n > before ? min(max(visible, 150), n) : max(min(visible, n), 20)
-                scrollX = max(0, computed.bars.count - visible)
+                visible = new.style.timeless ? max(n, 20) : min(150, max(n, 20))
+                scrollX = max(0, n - visible)
             }
         }
         .navigationTitle(instrument.symbol)
@@ -305,6 +327,17 @@ struct ChartScreen: View {
             } label: { Label("Indicators", systemImage: "waveform.path.ecg") }
 
             Menu {
+                ForEach(DrawTool.allCases) { t in
+                    Button { drawTool = t; pending = [] } label: { Label(t.rawValue, systemImage: t.systemImage) }
+                }
+                Divider()
+                Button("Drawings…") { inspectorTab = "drawings"; showContext = true }
+                Button("Remove All Drawings on \(instrument.symbol)", role: .destructive) { model.data.drawings[instrument.id] = nil }
+                    .disabled(drawings.isEmpty)
+            } label: { Label("Draw", systemImage: "pencil.and.ruler") }
+                .help("Trend lines, levels, rectangles and Fibonacci retracements, kept per symbol")
+
+            Menu {
                 ForEach(ChartRange.allCases) { r in Button(r.rawValue) { show(r) } }
             } label: { Label("Range", systemImage: "calendar") }
                 .help("Show the last 3 months … all history")
@@ -382,6 +415,8 @@ struct ChartScreen: View {
             ForEach(computed.overlays.filter { $0.spec.kind == .volumeProfile }) { o in volumeProfile(o.spec) }
             ForEach(computed.overlays) { o in indicatorLines(o) }
             ForEach(computed.triggers, id: \.rule.id) { t in triggerMarkers(t) }
+            ForEach(drawings.filter(\.visible)) { d in drawingMarks(d, preview: false) }
+            if let p = previewDrawing { drawingMarks(p, preview: true) }
             if let h = hover { RuleMark(x: .value("Bar", h)).foregroundStyle(.secondary.opacity(0.5)) }
             if let last = bars.last {
                 RuleMark(y: .value("Last", last.close))
@@ -390,9 +425,10 @@ struct ChartScreen: View {
             }
         }
         .chartYScale(domain: priceDomain)
+        .chartPlotStyle { $0.clipped() }
         .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { priceHeight = $0 }
         .overlay(alignment: .topLeading) { legend(computed.overlays) }
-        .modifier(SharedX(model: self))
+        .modifier(SharedX(model: self, drawing: true))
     }
 
     @ChartContentBuilder
@@ -672,6 +708,8 @@ struct ChartScreen: View {
     struct SharedX: ViewModifier {
         let model: ChartScreen
         var labels = true
+        /// The price chart: tracks the price under the pointer and takes drawing clicks.
+        var drawing = false
 
         func body(content: Content) -> some View {
             let bars = model.computed.bars
@@ -697,9 +735,19 @@ struct ChartScreen: View {
                                         let i = Int(v.rounded())
                                         model.hover = bars.indices.contains(i) ? i : nil
                                     }
+                                    if drawing { model.hoverPrice = proxy.value(atY: p.y - geo[frame].origin.y) }
                                 case .ended:
                                     model.hover = nil
+                                    model.hoverPrice = nil
                                 }
+                            }
+                            .onTapGesture(coordinateSpace: .local) { p in
+                                guard drawing, model.drawTool != nil, let frame = proxy.plotFrame,
+                                      let xv: Double = proxy.value(atX: p.x - geo[frame].origin.x),
+                                      let price: Double = proxy.value(atY: p.y - geo[frame].origin.y),
+                                      let t = ChartPosition.time(of: Int(xv.rounded()), in: bars, interval: model.settings.interval.seconds)
+                                else { return }
+                                model.place(DrawingAnchor(time: t, price: price))
                             }
                             .gesture(DragGesture(minimumDistance: 2).onChanged { g in
                                 // Drag right to see earlier bars.
@@ -715,4 +763,121 @@ struct ChartScreen: View {
     }
 
     @State var dragStart: Int?
+
+    // MARK: drawings
+
+    var drawings: [Drawing] { model.data.drawings[instrument.id] ?? [] }
+
+    func place(_ a: DrawingAnchor) {
+        guard let tool = drawTool else { return }
+        pending.append(a)
+        guard pending.count >= tool.points else { return }
+        let palette = ["#007AFF", "#FF9500", "#AF52DE", "#34C759", "#FF2D55"]
+        model.data.drawings[instrument.id, default: []].append(
+            Drawing(tool: tool, anchors: pending, color: tool == .fibonacci ? "#8E8E93" : palette[drawings.count % palette.count]))
+        cancelDrawing()
+    }
+
+    func cancelDrawing() {
+        drawTool = nil
+        pending = []
+    }
+
+    /// The drawing being placed, ending at the pointer.
+    var previewDrawing: Drawing? {
+        guard let tool = drawTool, !pending.isEmpty, tool.points > 1, let h = hover, let p = hoverPrice,
+              let t = ChartPosition.time(of: h, in: computed.bars, interval: settings.interval.seconds) else { return nil }
+        return Drawing(tool: tool, anchors: pending + [DrawingAnchor(time: t, price: p)], color: "#8E8E93", dashed: true)
+    }
+
+    func x(_ a: DrawingAnchor) -> Int { ChartPosition.index(of: a.time, in: computed.bars, interval: settings.interval.seconds) }
+
+    func stroke(_ d: Drawing) -> StrokeStyle { StrokeStyle(lineWidth: d.width, dash: d.dashed ? [5, 4] : []) }
+
+    @ChartContentBuilder
+    func drawingMarks(_ d: Drawing, preview: Bool) -> some ChartContent {
+        switch d.tool {
+        case .horizontal: levelMarks(d)
+        case .vertical: verticalMarks(d)
+        case .trendLine, .ray, .extended: lineMarks(d)
+        case .rectangle: rectangleMarks(d)
+        case .fibonacci: fibMarks(d)
+        }
+    }
+
+    @ChartContentBuilder
+    func levelMarks(_ d: Drawing) -> some ChartContent {
+        if let a = d.anchors.first {
+            RuleMark(y: .value("Level", a.price))
+                .foregroundStyle(Color(hex: d.color)).lineStyle(stroke(d))
+                .annotation(position: .top, alignment: .trailing, spacing: 1) {
+                    Text(d.note.isEmpty ? Fmt.price(a.price) : "\(d.note) \(Fmt.price(a.price))").font(.caption2).foregroundStyle(Color(hex: d.color))
+                }
+        }
+    }
+
+    @ChartContentBuilder
+    func verticalMarks(_ d: Drawing) -> some ChartContent {
+        if let a = d.anchors.first {
+            RuleMark(x: .value("Bar", x(a))).foregroundStyle(Color(hex: d.color)).lineStyle(stroke(d))
+        }
+    }
+
+    /// A trend line between its points; a ray continues to the right edge, an extended line both ways.
+    func linePoints(_ d: Drawing) -> [(x: Int, y: Double)] {
+        guard d.anchors.count == 2 else { return [] }
+        let x1 = x(d.anchors[0]), x2 = x(d.anchors[1]), y1 = d.anchors[0].price, y2 = d.anchors[1].price
+        let r = domainRange
+        func at(_ v: Int) -> (x: Int, y: Double)? {
+            Drawing.project(x: Double(v), x1: Double(x1), y1: y1, x2: Double(x2), y2: y2).map { (v, $0) }
+        }
+        switch d.tool {
+        case .ray:
+            let far = x2 >= x1 ? max(r.upperBound + 2, x2) : min(r.lowerBound - 2, x2)
+            return [(x1, y1)] + [at(far)].compactMap { $0 }
+        case .extended:
+            return [at(min(r.lowerBound - 2, x1, x2)), at(max(r.upperBound + 2, x1, x2))].compactMap { $0 }
+        default:
+            return [(x1, y1), (x2, y2)]
+        }
+    }
+
+    @ChartContentBuilder
+    func lineMarks(_ d: Drawing) -> some ChartContent {
+        ForEach(Array(linePoints(d).enumerated()), id: \.offset) { _, p in
+            LineMark(x: .value("Bar", p.x), y: .value("Price", p.y), series: .value("S", "draw-\(d.id)"))
+                .foregroundStyle(Color(hex: d.color)).lineStyle(stroke(d))
+        }
+    }
+
+    @ChartContentBuilder
+    func rectangleMarks(_ d: Drawing) -> some ChartContent {
+        if d.anchors.count == 2 {
+            let xa = x(d.anchors[0]), xb = x(d.anchors[1])
+            let lo = min(d.anchors[0].price, d.anchors[1].price), hi = max(d.anchors[0].price, d.anchors[1].price)
+            let c = Color(hex: d.color)
+            RectangleMark(xStart: .value("Bar", min(xa, xb)), xEnd: .value("Bar", max(xa, xb)), yStart: .value("Low", lo), yEnd: .value("High", hi))
+                .foregroundStyle(c.opacity(0.12))
+            RuleMark(xStart: .value("Bar", min(xa, xb)), xEnd: .value("Bar", max(xa, xb)), y: .value("High", hi)).foregroundStyle(c).lineStyle(stroke(d))
+            RuleMark(xStart: .value("Bar", min(xa, xb)), xEnd: .value("Bar", max(xa, xb)), y: .value("Low", lo)).foregroundStyle(c).lineStyle(stroke(d))
+            RuleMark(x: .value("Bar", min(xa, xb)), yStart: .value("Low", lo), yEnd: .value("High", hi)).foregroundStyle(c).lineStyle(stroke(d))
+            RuleMark(x: .value("Bar", max(xa, xb)), yStart: .value("Low", lo), yEnd: .value("High", hi)).foregroundStyle(c).lineStyle(stroke(d))
+        }
+    }
+
+    @ChartContentBuilder
+    func fibMarks(_ d: Drawing) -> some ChartContent {
+        if d.anchors.count == 2 {
+            let start = min(x(d.anchors[0]), x(d.anchors[1]))
+            let end = max(domainRange.upperBound, x(d.anchors[0]), x(d.anchors[1]))
+            ForEach(Array(d.fibPrices.enumerated()), id: \.offset) { k, f in
+                RuleMark(xStart: .value("Bar", start), xEnd: .value("Bar", end), y: .value("Level", f.price))
+                    .foregroundStyle(Color(hex: d.color, shade: k == 0 || k == 6 ? 0 : k)).lineStyle(stroke(d))
+                    .annotation(position: .top, alignment: .leading, spacing: 1) {
+                        Text("\(f.level.formatted(.number.precision(.fractionLength(0...3))))  \(Fmt.price(f.price))")
+                            .font(.caption2).foregroundStyle(.secondary)
+                    }
+            }
+        }
+    }
 }

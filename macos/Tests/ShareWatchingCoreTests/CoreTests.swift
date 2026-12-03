@@ -887,3 +887,34 @@ final class FakeHTTP: @unchecked Sendable {
         #expect(v.label == "VWAP ±2σ")
     }
 }
+
+@Suite struct DrawingTests {
+    let bars = (0..<10).map { Bar(time: Date(timeIntervalSince1970: Double($0) * 86_400), open: 1, high: 1, low: 1, close: 1) }
+
+    @Test func anchorsMapToBarsAndBeyond() {
+        #expect(ChartPosition.index(of: Date(timeIntervalSince1970: 3 * 86_400), in: bars, interval: 86_400) == 3)
+        // Between bars: the next bar.
+        #expect(ChartPosition.index(of: Date(timeIntervalSince1970: 3.5 * 86_400), in: bars, interval: 86_400) == 4)
+        // Past the last bar: whole intervals on.
+        #expect(ChartPosition.index(of: Date(timeIntervalSince1970: 12 * 86_400), in: bars, interval: 86_400) == 12)
+        #expect(ChartPosition.time(of: 12, in: bars, interval: 86_400) == Date(timeIntervalSince1970: 12 * 86_400))
+        #expect(ChartPosition.time(of: 4, in: bars, interval: 86_400) == bars[4].time)
+    }
+
+    @Test func fibonacciAndProjection() {
+        let d = Drawing(tool: .fibonacci, anchors: [DrawingAnchor(time: .now, price: 100), DrawingAnchor(time: .now, price: 200)])
+        let f = d.fibPrices
+        #expect(f.first!.price == 200 && f.last!.price == 100)
+        #expect(f.first { $0.level == 0.5 }!.price == 150)
+        #expect(Drawing.project(x: 4, x1: 0, y1: 10, x2: 2, y2: 20) == 30)
+        #expect(Drawing.project(x: 4, x1: 1, y1: 10, x2: 1, y2: 20) == nil)
+    }
+
+    @Test func drawingsSurviveSaving() throws {
+        var data = AppData.initial
+        data.drawings["x:Y"] = [Drawing(tool: .horizontal, anchors: [DrawingAnchor(time: Date(timeIntervalSince1970: 0), price: 42)], note: "support")]
+        let back = try JSONDecoder.app.decode(AppData.self, from: JSONEncoder.app.encode(data))
+        #expect(back.drawings["x:Y"]?.first?.note == "support")
+        #expect(back.drawings["x:Y"]?.first?.title == "Level 42.00" || back.drawings["x:Y"]?.first?.title == "Level 42,00")
+    }
+}

@@ -49,6 +49,17 @@ struct ShareWatchingApp: App {
                     }
                 }
             }
+            CommandMenu("Draw") {
+                ForEach(DrawTool.allCases) { t in
+                    Button(t.rawValue) { model.drawTool = t }
+                }
+                Divider()
+                Button("Cancel Drawing") { model.drawTool = nil }.disabled(model.drawTool == nil)
+                Button("Drawings…") {
+                    inspectorTab = "drawings"
+                    showContext = true
+                }
+            }
             CommandMenu("Market") {
                 Button("Refresh Quotes") { Task { await model.refreshQuotes(force: true) } }
                     .keyboardShortcut("r", modifiers: .command)
