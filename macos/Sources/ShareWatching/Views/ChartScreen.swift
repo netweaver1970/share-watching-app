@@ -139,6 +139,8 @@ struct ChartScreen: View {
     @Environment(\.undoManager) private var undoManager
     @State private var savingSetup = false
     @State private var setupName = ""
+    @State private var renamingSetup: NamedChartSetup?
+    @State private var deletingSetup: NamedChartSetup?
 
     var body: some View {
         @Bindable var model = model
@@ -225,16 +227,8 @@ struct ChartScreen: View {
             }
             um.setActionName("Drawing")
         }
-        .alert("Save Setup", isPresented: $savingSetup) {
-            TextField("Name", text: $setupName)
-            Button("Save") {
-                let name = setupName.trimmingCharacters(in: .whitespaces)
-                guard !name.isEmpty else { return }
-                model.data.chartSetups.removeAll { $0.name == name }
-                model.data.chartSetups.append(NamedChartSetup(name: name, chart: settings))
-            }
-            Button("Cancel", role: .cancel) {}
-        } message: { Text("Saves this chart's indicators, triggers and style, to apply to other symbols.") }
+        .modifier(SetupDialogs(saving: $savingSetup, name: $setupName, settings: settings,
+                               renaming: $renamingSetup, deleting: $deletingSetup))
         .navigationTitle(instrument.symbol)
         .navigationSubtitle(instrument.name)
     }
@@ -390,12 +384,25 @@ struct ChartScreen: View {
                                                                           set: { model.setOwnSetup($0, for: instrument.id) }))
                     .help("Keep separate indicators, triggers and style for this symbol")
                 Menu("Apply Setup") {
-                    ForEach(model.data.chartSetups) { s in Button(s.name) { model.apply(s, to: instrument.id) } }
                     if model.data.chartSetups.isEmpty { Text("No saved setups yet") }
+                    if model.hasOwnSetup(instrument.id) {
+                        ForEach(model.data.chartSetups) { s in Button(s.name) { model.apply(s, to: instrument.id) } }
+                    } else if !model.data.chartSetups.isEmpty {
+                        // Without its own setup the symbol shows the general chart: say which one changes.
+                        Section("To \(instrument.symbol) only (its own setup)") {
+                            ForEach(model.data.chartSetups) { s in Button(s.name) { model.apply(s, to: instrument.id, ownSetup: true) } }
+                        }
+                        Section("To the general chart (every symbol without its own)") {
+                            ForEach(model.data.chartSetups) { s in Button(s.name) { model.apply(s, to: instrument.id) } }
+                        }
+                    }
                     if !model.data.chartSetups.isEmpty {
                         Divider()
+                        Menu("Rename Setup") {
+                            ForEach(model.data.chartSetups) { s in Button(s.name) { renamingSetup = s } }
+                        }
                         Menu("Delete Setup") {
-                            ForEach(model.data.chartSetups) { s in Button(s.name, role: .destructive) { model.data.chartSetups.removeAll { $0.id == s.id } } }
+                            ForEach(model.data.chartSetups) { s in Button(s.name, role: .destructive) { deletingSetup = s } }
                         }
                     }
                 }
@@ -1003,4 +1010,60 @@ struct UndoBase: Equatable {
 struct DrawingState: Equatable {
     var drawings: [Drawing]
     var layers: [DrawingLayer]?
+}
+
+/// Save As (asks before replacing a setup of the same name), Rename and Delete for named setups.
+struct SetupDialogs: ViewModifier {
+    @Environment(AppModel.self) private var model
+    @Binding var saving: Bool
+    @Binding var name: String
+    var settings: ChartSettings
+    @Binding var renaming: NamedChartSetup?
+    @Binding var deleting: NamedChartSetup?
+    @State private var replacing: String?
+    @State private var newName = ""
+
+    func body(content: Content) -> some View {
+        content
+            .alert("Save Setup", isPresented: $saving) {
+                TextField("Name", text: $name)
+                Button("Save") {
+                    let n = name.trimmingCharacters(in: .whitespaces)
+                    guard !n.isEmpty else { return }
+                    if model.data.chartSetups.contains(where: { $0.name == n }) { replacing = n } else {
+                        model.data.chartSetups.append(NamedChartSetup(name: n, chart: settings))
+                    }
+                }
+                Button("Cancel", role: .cancel) {}
+            } message: { Text("Saves this chart's indicators, triggers and style, to apply to other symbols.") }
+            .confirmationDialog("Replace the setup \u{201C}\(replacing ?? "")\u{201D}?",
+                                isPresented: Binding(get: { replacing != nil }, set: { if !$0 { replacing = nil } })) {
+                Button("Replace", role: .destructive) {
+                    if let n = replacing, let i = model.data.chartSetups.firstIndex(where: { $0.name == n }) {
+                        model.data.chartSetups[i].chart = settings
+                    }
+                    replacing = nil
+                }
+            } message: { Text("A setup with this name exists: it gets this chart's indicators, triggers and style.") }
+            .alert("Rename Setup", isPresented: Binding(get: { renaming != nil }, set: { if !$0 { renaming = nil } })) {
+                TextField("Name", text: $newName)
+                Button("Rename") {
+                    let n = newName.trimmingCharacters(in: .whitespaces)
+                    if let r = renaming, !n.isEmpty, !model.data.chartSetups.contains(where: { $0.name == n && $0.id != r.id }),
+                       let i = model.data.chartSetups.firstIndex(where: { $0.id == r.id }) {
+                        model.data.chartSetups[i].name = n
+                    }
+                    renaming = nil
+                }
+                Button("Cancel", role: .cancel) { renaming = nil }
+            } message: { Text("A name no other setup has.") }
+            .onChange(of: renaming) { newName = renaming?.name ?? "" }
+            .confirmationDialog("Delete the setup \u{201C}\(deleting?.name ?? "")\u{201D}?",
+                                isPresented: Binding(get: { deleting != nil }, set: { if !$0 { deleting = nil } })) {
+                Button("Delete", role: .destructive) {
+                    if let d = deleting { model.data.chartSetups.removeAll { $0.id == d.id } }
+                    deleting = nil
+                }
+            } message: { Text("Charts that use it keep their indicators; only the saved setup goes.") }
+    }
 }

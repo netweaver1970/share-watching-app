@@ -167,8 +167,10 @@ final class AppModel {
     /// Off: it goes back to the general setup.
     func setOwnSetup(_ on: Bool, for id: String) { data.setOwnSetup(on, for: id) }
 
-    /// Applies a saved setup to a symbol's chart, keeping the interval it is on.
-    func apply(_ setup: NamedChartSetup, to id: String?) {
+    /// Applies a saved setup to a symbol's chart, keeping the interval it is on. `ownSetup` gives
+    /// the symbol its own setup first, so the general chart (other symbols) stays as it is.
+    func apply(_ setup: NamedChartSetup, to id: String?, ownSetup: Bool = false) {
+        if ownSetup, let id, !hasOwnSetup(id) { setOwnSetup(true, for: id) }
         var c = setup.chart
         c.interval = chart(for: id).interval
         setChart(c, for: id)
