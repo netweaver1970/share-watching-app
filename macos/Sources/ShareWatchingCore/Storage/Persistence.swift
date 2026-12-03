@@ -93,6 +93,8 @@ public struct AppData: Codable, Sendable {
     public var planRemindedMonth: String?
     /// Chart drawings by Instrument.id.
     public var drawings: [String: [Drawing]] = [:]
+    /// Drawings layers by Instrument.id (missing = one standard layer).
+    public var drawingLayers: [String: [DrawingLayer]] = [:]
     /// Symbols with a chart setup of their own, by Instrument.id (the rest use `chart`).
     public var symbolCharts: [String: ChartSettings] = [:]
     public var chartSetups: [NamedChartSetup] = []
@@ -146,6 +148,7 @@ extension AppData {
         planLog = (try? c.decodeIfPresent([PlanMonth].self, forKey: .planLog)) ?? []
         planRemindedMonth = try c.decodeIfPresent(String.self, forKey: .planRemindedMonth)
         drawings = (try? c.decodeIfPresent([String: [Drawing]].self, forKey: .drawings)) ?? [:]
+        drawingLayers = (try? c.decodeIfPresent([String: [DrawingLayer]].self, forKey: .drawingLayers)) ?? [:]
         symbolCharts = (try? c.decodeIfPresent([String: ChartSettings].self, forKey: .symbolCharts)) ?? [:]
         chartSetups = (try? c.decodeIfPresent([NamedChartSetup].self, forKey: .chartSetups)) ?? []
         chartWindows = (try? c.decodeIfPresent([String].self, forKey: .chartWindows)) ?? []

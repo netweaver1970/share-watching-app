@@ -1264,3 +1264,44 @@ final class FakeHTTP: @unchecked Sendable {
         #expect(added.count == 3 && added[2].close == 9 && added[2].time == Date(timeIntervalSince1970: 5 * 86_400))
     }
 }
+
+@Suite struct DrawingLayerTests {
+    let a = DrawingAnchor(time: .now, price: 1)
+
+    @Test func renderedFollowsLayerOrderVisibilityAndOpacity() {
+        let low = DrawingLayer.standard
+        var top = DrawingLayer(name: "Top", opacity: 0.4)
+        let hidden = DrawingLayer(name: "Hidden", visible: false)
+        let d1 = Drawing(tool: .horizontal, anchors: [a], layer: top.id)
+        let d2 = Drawing(tool: .horizontal, anchors: [a])                        // no layer: the first
+        let d3 = Drawing(tool: .horizontal, anchors: [a], layer: hidden.id)
+        let d4 = Drawing(tool: .horizontal, anchors: [a], visible: false, layer: top.id)
+        let d5 = Drawing(tool: .horizontal, anchors: [a], layer: UUID())         // layer gone: the first
+        let r = DrawingLayers.rendered([d1, d2, d3, d4, d5], layers: [low, top, hidden])
+        #expect(r.map(\.drawing.id) == [d2.id, d5.id, d1.id])
+        #expect(r.last?.opacity == 0.4)
+        top.visible = false
+        #expect(DrawingLayers.rendered([d1], layers: [low, top]).isEmpty)
+    }
+
+    @Test func lockedLayersKeepTheirDrawingsAndRefuseNewOnes() {
+        let open = DrawingLayer.standard
+        let locked = DrawingLayer(name: "Kept", locked: true)
+        let d1 = Drawing(tool: .horizontal, anchors: [a])
+        let d2 = Drawing(tool: .horizontal, anchors: [a], layer: locked.id)
+        #expect(DrawingLayers.removeAll([d1, d2], layers: [open, locked]).map(\.id) == [d2.id])
+        #expect(DrawingLayers.target(locked.id, in: [open, locked]) == open.id)
+        #expect(DrawingLayers.target(nil, in: [locked]) == nil)
+        #expect(DrawingLayers.resolve(nil) == [.standard])
+    }
+
+    @Test func oldFilesDecode() throws {
+        let json = ##"{"id":"6F0B3D8E-2B57-4A43-9A4B-6E1B0C1D2E3F","tool":"Horizontal line","anchors":[{"time":"2026-01-02T00:00:00Z","price":5}],"color":"#007AFF","width":1.5,"dashed":false,"visible":true,"note":""}"##
+        let dec = JSONDecoder()
+        dec.dateDecodingStrategy = .iso8601
+        let d = try dec.decode(Drawing.self, from: Data(json.utf8))
+        #expect(d.layer == nil)
+        let l = try dec.decode(DrawingLayer.self, from: Data(#"{"id":"6F0B3D8E-2B57-4A43-9A4B-6E1B0C1D2E3F","opacity":5}"#.utf8))
+        #expect(l.opacity == 1 && l.name == "Drawings" && !l.locked)
+    }
+}

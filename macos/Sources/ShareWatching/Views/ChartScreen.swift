@@ -399,8 +399,11 @@ struct ChartScreen: View {
                 }
                 Divider()
                 Button("Drawings…") { inspectorTab = "drawings"; showContext = true }
-                Button("Remove All Drawings on \(instrument.symbol)", role: .destructive) { model.data.drawings[instrument.id] = nil }
-                    .disabled(drawings.isEmpty)
+                Button("Remove All Drawings on \(instrument.symbol)", role: .destructive) {
+                    let left = DrawingLayers.removeAll(drawings, layers: drawingLayers)
+                    model.data.drawings[instrument.id] = left.isEmpty ? nil : left
+                }
+                .disabled(drawings.allSatisfy { DrawingLayers.isLocked($0, in: drawingLayers) })
             } label: { Label("Draw", systemImage: "pencil.and.ruler") }
                 .help("Trend lines, levels, rectangles and Fibonacci retracements, kept per symbol")
 
@@ -482,7 +485,7 @@ struct ChartScreen: View {
             ForEach(computed.overlays.filter { $0.spec.kind == .volumeProfile }) { o in volumeProfile(o.spec) }
             ForEach(computed.overlays) { o in indicatorLines(o) }
             ForEach(computed.triggers, id: \.rule.id) { t in triggerMarkers(t) }
-            ForEach(drawings.filter(\.visible)) { d in drawingMarks(d, preview: false) }
+            ForEach(DrawingLayers.rendered(drawings, layers: drawingLayers).map(\.drawing)) { d in drawingMarks(d, preview: false) }
             if let p = previewDrawing { drawingMarks(p, preview: true) }
             if let h = hover { RuleMark(x: .value("Bar", h)).foregroundStyle(.secondary.opacity(0.5)) }
             if let last = bars.last {
@@ -843,15 +846,33 @@ struct ChartScreen: View {
     // MARK: drawings
 
     var drawings: [Drawing] { model.data.drawings[instrument.id] ?? [] }
+    var drawingLayers: [DrawingLayer] { DrawingLayers.resolve(model.data.drawingLayers[instrument.id]) }
 
     func place(_ a: DrawingAnchor) {
         guard let tool = drawTool else { return }
         pending.append(a)
         guard pending.count >= tool.points else { return }
         let palette = ["#007AFF", "#FF9500", "#AF52DE", "#34C759", "#FF2D55"]
+        var layers = drawingLayers
+        var target = DrawingLayers.target(model.drawingTarget[instrument.id], in: layers)
+        if target == nil {
+            // Every layer is locked: start a new one.
+            let l = DrawingLayer(name: "Drawings \(layers.count + 1)")
+            layers.append(l)
+            model.data.drawingLayers[instrument.id] = layers
+            target = l.id
+        }
         model.data.drawings[instrument.id, default: []].append(
-            Drawing(tool: tool, anchors: pending, color: tool == .fibonacci ? "#8E8E93" : palette[drawings.count % palette.count]))
+            Drawing(tool: tool, anchors: pending, color: tool == .fibonacci ? "#8E8E93" : palette[drawings.count % palette.count],
+                    layer: target))
         cancelDrawing()
+    }
+
+    /// A drawing's colour with its layer's opacity (the preview at full strength).
+    func ink(_ d: Drawing, shade: Int = 0) -> Color {
+        let c = Color(hex: d.color, shade: shade)
+        guard drawings.contains(where: { $0.id == d.id }) else { return c }
+        return c.opacity(DrawingLayers.layer(of: d, in: drawingLayers).opacity)
     }
 
     func cancelDrawing() {
@@ -885,9 +906,9 @@ struct ChartScreen: View {
     func levelMarks(_ d: Drawing) -> some ChartContent {
         if let a = d.anchors.first {
             RuleMark(y: .value("Level", a.price))
-                .foregroundStyle(Color(hex: d.color)).lineStyle(stroke(d))
+                .foregroundStyle(ink(d)).lineStyle(stroke(d))
                 .annotation(position: .top, alignment: .trailing, spacing: 1) {
-                    Text(d.note.isEmpty ? Fmt.price(a.price) : "\(d.note) \(Fmt.price(a.price))").font(.caption2).foregroundStyle(Color(hex: d.color))
+                    Text(d.note.isEmpty ? Fmt.price(a.price) : "\(d.note) \(Fmt.price(a.price))").font(.caption2).foregroundStyle(ink(d))
                 }
         }
     }
@@ -895,7 +916,7 @@ struct ChartScreen: View {
     @ChartContentBuilder
     func verticalMarks(_ d: Drawing) -> some ChartContent {
         if let a = d.anchors.first {
-            RuleMark(x: .value("Bar", x(a))).foregroundStyle(Color(hex: d.color)).lineStyle(stroke(d))
+            RuleMark(x: .value("Bar", x(a))).foregroundStyle(ink(d)).lineStyle(stroke(d))
         }
     }
 
@@ -922,7 +943,7 @@ struct ChartScreen: View {
     func lineMarks(_ d: Drawing) -> some ChartContent {
         ForEach(Array(linePoints(d).enumerated()), id: \.offset) { _, p in
             LineMark(x: .value("Bar", p.x), y: .value("Price", p.y), series: .value("S", "draw-\(d.id)"))
-                .foregroundStyle(Color(hex: d.color)).lineStyle(stroke(d))
+                .foregroundStyle(ink(d)).lineStyle(stroke(d))
         }
     }
 
@@ -931,7 +952,7 @@ struct ChartScreen: View {
         if d.anchors.count == 2 {
             let xa = x(d.anchors[0]), xb = x(d.anchors[1])
             let lo = min(d.anchors[0].price, d.anchors[1].price), hi = max(d.anchors[0].price, d.anchors[1].price)
-            let c = Color(hex: d.color)
+            let c = ink(d)
             RectangleMark(xStart: .value("Bar", min(xa, xb)), xEnd: .value("Bar", max(xa, xb)), yStart: .value("Low", lo), yEnd: .value("High", hi))
                 .foregroundStyle(c.opacity(0.12))
             RuleMark(xStart: .value("Bar", min(xa, xb)), xEnd: .value("Bar", max(xa, xb)), y: .value("High", hi)).foregroundStyle(c).lineStyle(stroke(d))
@@ -948,7 +969,7 @@ struct ChartScreen: View {
             let end = max(domainRange.upperBound, x(d.anchors[0]), x(d.anchors[1]))
             ForEach(Array(d.fibPrices.enumerated()), id: \.offset) { k, f in
                 RuleMark(xStart: .value("Bar", start), xEnd: .value("Bar", end), y: .value("Level", f.price))
-                    .foregroundStyle(Color(hex: d.color, shade: k == 0 || k == 6 ? 0 : k)).lineStyle(stroke(d))
+                    .foregroundStyle(ink(d, shade: k == 0 || k == 6 ? 0 : k)).lineStyle(stroke(d))
                     .annotation(position: .top, alignment: .leading, spacing: 1) {
                         Text("\(f.level.formatted(.number.precision(.fractionLength(0...3))))  \(Fmt.price(f.price))")
                             .font(.caption2).foregroundStyle(.secondary)

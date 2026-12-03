@@ -24,6 +24,8 @@ final class AppModel {
     var quotes: [String: Quote] = [:]          // by Instrument.id
     var quoteErrors: [String: String] = [:]    // by provider config id
     var selection: SidebarItem?
+    /// The drawings layer new drawings go to, by Instrument.id (not saved).
+    var drawingTarget: [String: UUID] = [:]
     var lastRefresh: Date?
     var lastPoll: [String: Date] = [:]
     var pausedUntil: [String: Date] = [:]
