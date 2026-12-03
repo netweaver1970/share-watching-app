@@ -132,7 +132,9 @@ public extension PortfolioMath {
             c.price *= f
             c.taxBasis = t.taxBasis.map { $0 * f }
             if t.kind == .buy || t.kind == .sell {
-                if let account, let g = fx.factor(from: account, to: base, on: t.date) { c.fees = t.fees * g }
+                if let account, t.fees != 0 {
+                    if let g = fx.factor(from: account, to: base, on: t.date) { c.fees = t.fees * g } else { missing.insert(t.instrument.id) }
+                }
             } else {
                 c.fees = t.fees * f
             }

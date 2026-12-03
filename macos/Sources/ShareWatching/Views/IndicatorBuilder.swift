@@ -8,7 +8,7 @@ struct IndicatorBuilder: View {
     @Environment(AppModel.self) private var model
     @State private var selection: UUID?
     /// An indicator that triggers or fills read, waiting for the user to confirm its removal.
-    @State private var removing: UUID?
+    @State private var removing: [UUID] = []
     @Binding var chart: ChartSettings
     var instrument: Instrument?
 
@@ -34,7 +34,7 @@ struct IndicatorBuilder: View {
                     }
                 }
                 .onMove { chart.specs.move(fromOffsets: $0, toOffset: $1) }
-                .onDelete { offsets in offsets.map { chart.specs[$0].id }.forEach(remove) }
+                .onDelete { offsets in remove(offsets.map { chart.specs[$0].id }) }
             }
             .listStyle(.bordered(alternatesRowBackgrounds: true))
             .frame(minHeight: 120, idealHeight: 170, maxHeight: 220)
@@ -65,23 +65,32 @@ struct IndicatorBuilder: View {
         }
         .padding(14)
         .onAppear { if selection == nil { selection = specs.first?.id } }
-        .confirmationDialog(removingTitle, isPresented: Binding(get: { removing != nil }, set: { if !$0 { removing = nil } })) {
+        .confirmationDialog(removingTitle, isPresented: Binding(get: { !removing.isEmpty }, set: { if !$0 { removing = [] } })) {
             Button("Remove Them All", role: .destructive) {
-                if let id = removing { removeNow(id) }
-                removing = nil
+                removing.forEach(removeNow)
+                removing = []
             }
         } message: { Text(removingMessage) }
     }
 
     var removingTitle: String {
-        "Remove \(chart.specs.first { $0.id == removing }?.label ?? "the indicator")?"
+        let names = removing.compactMap { id in chart.specs.first { $0.id == id }?.label }
+        return names.count == 1 ? "Remove \(names[0])?" : "Remove \(names.count) indicators?"
     }
 
     var removingMessage: String {
-        guard let id = removing else { return "" }
-        let d = chart.dependents(of: id)
+        var rules: [TriggerRule] = [], fills: [IndicatorSpec] = []
+        for id in removing {
+            let d = chart.dependents(of: id)
+            rules += d.rules.filter { r in !rules.contains { $0.id == r.id } }
+            fills += d.fills.filter { f in !fills.contains { $0.id == f.id } && !removing.contains(f.id) }
+        }
+        guard !rules.isEmpty || !fills.isEmpty else { return "" }
+        let d = (rules: rules, fills: fills)
         let names = d.rules.map { "trigger \u{201C}\($0.title(specs: chart.specs))\u{201D}" } + d.fills.map { "fill \u{201C}\($0.label)\u{201D}" }
-        return "It is used by " + names.joined(separator: ", ") + ". They can't work without it and are removed too."
+        let one = removing.count == 1
+        return (one ? "It is used by " : "They are used by ") + names.joined(separator: ", ")
+            + ". They can't work without \(one ? "it" : "them") and are removed too."
     }
 
     func add(_ k: IndicatorKind) {
@@ -114,9 +123,13 @@ struct IndicatorBuilder: View {
     }
 
     /// Removes an indicator; when triggers or fills read it, asks first and removes them too.
-    func remove(_ id: UUID) {
-        let d = chart.dependents(of: id)
-        if d.rules.isEmpty && d.fills.isEmpty { removeNow(id) } else { removing = id }
+    func remove(_ id: UUID) { remove([id]) }
+
+    /// Removes indicators; when triggers or fills read any of them, asks once for them all.
+    func remove(_ ids: [UUID]) {
+        let ask = ids.filter { let d = chart.dependents(of: $0); return !d.rules.isEmpty || !d.fills.isEmpty }
+        ids.filter { !ask.contains($0) }.forEach(removeNow)
+        if !ask.isEmpty { removing = ask }
     }
 
     func removeNow(_ id: UUID) {

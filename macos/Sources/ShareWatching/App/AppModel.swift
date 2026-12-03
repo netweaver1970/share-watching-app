@@ -385,7 +385,7 @@ final class AppModel {
         // Watchlists, holdings and the symbols of alerts that are on (an alert can outlive its
         // watchlist row); one per id, as the same symbol can come with more or fewer details.
         var byID: [String: Instrument] = [:]
-        for i in allItems.map(\.instrument) + data.transactions.map(\.instrument) + data.alerts.filter(\.enabled).map(\.instrument)
+        for i in allItems.map(\.instrument) + data.transactions.map(\.instrument) + data.alerts.filter { $0.enabled && config($0.instrument.providerID) != nil }.map(\.instrument)
             where !i.isCash && byID[i.id] == nil { byID[i.id] = i }
         var symbols = Set(byID.values.filter { only == nil || $0.providerID == only })
         // Streamed symbols come in live; they are polled once for the previous close only.
@@ -526,6 +526,18 @@ final class AppModel {
             if a.code == b.code { return a.factor / b.factor }
             return table?.factor(from: base, to: to, on: date)
         }
+    }
+
+    /// Symbols with a buy or sell fee that has no rate from the account currency on its date:
+    /// those fees are counted as if they were in the listing's currency.
+    var feesWithoutRate: [String] {
+        guard let fc = feeCurrency else { return [] }
+        var out: [String] = []
+        for t in data.transactions where (t.kind == .buy || t.kind == .sell) && t.fees != 0 && !t.instrument.isCash
+            && !out.contains(t.instrument.symbol) && fc.factor(t.instrument.currency, t.date) == nil {
+            out.append(t.instrument.symbol)
+        }
+        return out
     }
 
     func costInfo(_ inst: Instrument) -> Binding<InstrumentCostInfo> {

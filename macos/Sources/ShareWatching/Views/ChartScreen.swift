@@ -1030,7 +1030,10 @@ struct SetupDialogs: ViewModifier {
                 Button("Save") {
                     let n = name.trimmingCharacters(in: .whitespaces)
                     guard !n.isEmpty else { return }
-                    if model.data.chartSetups.contains(where: { $0.name == n }) { replacing = n } else {
+                    if model.data.chartSetups.contains(where: { $0.name == n }) {
+                        // After the alert has gone: a dialog started from its action may not show.
+                        DispatchQueue.main.async { replacing = n }
+                    } else {
                         model.data.chartSetups.append(NamedChartSetup(name: n, chart: settings))
                     }
                 }

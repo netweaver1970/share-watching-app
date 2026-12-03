@@ -973,6 +973,9 @@ final class FakeHTTP: @unchecked Sendable {
         #expect(abs(c[0].price - 100) < 1e-9 && c[0].fees == 3)
         let odd = Trade(date: .now, kind: .buy, instrument: Instrument(symbol: "X", currency: "XYZ", providerID: "p"), quantity: 1, price: 1)
         #expect(PortfolioMath.converted([odd], to: "EUR", fx: t).missing == ["p:X"])
+        // Fees in an account currency without a rate: the trade is reported, not silently mixed.
+        #expect(PortfolioMath.converted([buy], to: "EUR", fx: t, feesIn: "XYZ").missing == [buy.instrument.id])
+        #expect(PortfolioMath.converted([buy], to: "EUR", fx: t, feesIn: "EUR").missing.isEmpty)
     }
 }
 
@@ -1538,6 +1541,14 @@ actor PlannerTransport {
         let back = try PortfolioMath.importCSV(PortfolioMath.exportCSV([t, t]))
         #expect(back.count == 2 && back[0].note == t.note && back[1].quantity == 5)
         #expect(throws: PortfolioError.self) { try PortfolioMath.importCSV("2026-11-03,Buy,demo\n") }
+    }
+
+    @Test func csvStrayQuoteStaysInItsField() throws {
+        let t = Trade(date: TimeFormat.date.parse("2026-11-03")!, kind: .buy, instrument: inst, quantity: 5, price: 10, note: "plainnote")
+        // A hand-made file with a quote in the middle of an unquoted field.
+        let csv = PortfolioMath.exportCSV([t, t]).replacingOccurrences(of: "plainnote", with: "5\" screen")
+        let back = try PortfolioMath.importCSV(csv)
+        #expect(back.count == 2 && back.allSatisfy { $0.note == "5\" screen" })
     }
 
     @Test func dismissedTriggerEventsStayAway() {

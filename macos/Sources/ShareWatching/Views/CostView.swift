@@ -58,7 +58,7 @@ struct CostView: View {
             GridRow {
                 Text("Size")
                 HStack {
-                    Picker("", selection: $byUnits) { Text("Amount (€)").tag(false); Text("Units").tag(true) }
+                    Picker("", selection: $byUnits) { Text("Amount (\(Currencies.symbol(instrument?.currency ?? "EUR")))").tag(false); Text("Units").tag(true) }
                         .pickerStyle(.segmented).labelsHidden().frame(width: 180)
                     if byUnits {
                         TextField("Units", value: $units, format: .number).frame(width: 100)
@@ -133,7 +133,9 @@ struct CostView: View {
             let gain = CapitalGainsTax.gain(selling: qty, at: p, lots: lots)
             let year = Calendar.utcGregorian.component(.year, from: .now)
             let ty = CapitalGainsTax.years(ledger.sales, rules: model.data.taxRules, through: year).last
-            let headroom = ty?.headroom ?? 0
+            // Other sales without a euro rate leave the allowance used so far unknown: assume none left.
+            let allKnown = euro.missing.isEmpty
+            let headroom = allKnown ? ty?.headroom ?? 0 : 0
             let taxable = max(0, gain - headroom)
             VStack(alignment: .leading, spacing: 4) {
                 Text("Capital gains tax on this sale").font(.headline)
@@ -141,7 +143,12 @@ struct CostView: View {
                     Label("You hold \(held.formatted()) units: the tax below is for those.", systemImage: "exclamationmark.triangle").foregroundStyle(.orange)
                 }
                 Text("Gain on these units (oldest first): € \(Fmt.money(gain))")
-                Text("Tax-free allowance left in \(String(year)): € \(Fmt.money(headroom))")
+                if allKnown {
+                    Text("Tax-free allowance left in \(String(year)): € \(Fmt.money(headroom))")
+                } else {
+                    Label("Some trades have no euro rate, so the allowance left in \(String(year)) is unknown: the tax below assumes none.",
+                          systemImage: "exclamationmark.triangle").foregroundStyle(.orange).fixedSize(horizontal: false, vertical: true)
+                }
                 Text("Tax due after the allowance: € \(Fmt.money(taxable * model.data.taxRules.rate))").bold()
                 if gain > 0 {
                     Text("Your broker withholds € \(Fmt.money(gain * model.data.taxRules.rate)) at the sale; what the allowance covers comes back through your tax return.")

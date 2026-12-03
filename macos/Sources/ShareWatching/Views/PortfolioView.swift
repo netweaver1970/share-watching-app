@@ -109,6 +109,10 @@ struct PortfolioView: View {
                     Label("\(base.missing.count) in a currency without an exchange rate: not in the totals", systemImage: "exclamationmark.circle")
                         .foregroundStyle(.orange)
                 }
+                if case let f = model.feesWithoutRate, !f.isEmpty {
+                    Label("Fees on \(f.joined(separator: ", ")) counted in the listing's currency: no \(model.data.baseCurrency) rate", systemImage: "exclamationmark.circle")
+                        .foregroundStyle(.orange)
+                }
                 if !model.foreignCurrencies.isEmpty, model.data.convertCurrencies {
                     Text("Other currencies converted at ECB rates: values at today's, costs at each trade's date.").foregroundStyle(.secondary)
                 }

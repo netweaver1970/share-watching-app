@@ -312,7 +312,9 @@ public enum PortfolioMath {
                 if c.isNewline { line += 1 }
                 continue
             }
-            if c == "\"" {
+            // A quote opens a quoted field only at its start (or doubles one just closed);
+            // elsewhere it is a character, so a stray one can't swallow the lines after it.
+            if c == "\"" && (afterQuote || cur.allSatisfy { $0 == " " || $0 == "\t" }) {
                 if afterQuote { cur.append("\"") }  // "" inside quotes is one quote
                 quoted = true; afterQuote = false
                 continue
