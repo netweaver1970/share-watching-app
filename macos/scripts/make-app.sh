@@ -2,8 +2,12 @@
 # Builds "Share Watching.app" (release) into macos/build/. Usage: scripts/make-app.sh [--install]
 set -eu
 cd "$(dirname "$0")/.."
-swift build -c release
-BIN="$(swift build -c release --show-bin-path)/ShareWatching"
+if [ -n "${UNIVERSAL_BIN:-}" ]; then
+  BIN="$UNIVERSAL_BIN"  # set by package-release.sh
+else
+  swift build -c release
+  BIN="$(swift build -c release --show-bin-path)/ShareWatching"
+fi
 APP="build/Share Watching.app"
 rm -rf "$APP"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
