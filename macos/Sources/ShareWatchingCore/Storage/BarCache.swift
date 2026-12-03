@@ -120,4 +120,69 @@ public actor BarCache {
         try? FileManager.default.removeItem(at: directory)
         try? FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
     }
+
+    // MARK: the local store, for the Data Browser
+
+    public struct Entry: Sendable, Identifiable, Hashable {
+        public var provider: String
+        public var symbol: String
+        public var interval: BarInterval
+        public var bars: Int
+        public var first: Date?
+        public var last: Date?
+        public var bytes: Int
+        public var id: String { "\(provider)_\(symbol)_\(interval.rawValue)" }
+    }
+
+    /// What is stored: one entry per provider, symbol and interval. `providers` are the known
+    /// provider ids, to split the file names (ids contain no "_", symbols may).
+    public func inventory(providers: [String]) -> [Entry] {
+        let files = (try? FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: [.fileSizeKey])) ?? []
+        return files.compactMap { url -> Entry? in
+            let name = url.deletingPathExtension().lastPathComponent
+            guard url.pathExtension == "json", let provider = providers.first(where: { name.hasPrefix($0 + "_") }),
+                  let u = name.lastIndex(of: "_"), let interval = BarInterval(rawValue: String(name[name.index(after: u)...])) else { return nil }
+            let start = name.index(name.startIndex, offsetBy: provider.count + 1)
+            guard start <= u else { return nil }
+            let symbol = String(name[start..<u])
+            let bars = cached(name)
+            let size = (try? url.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0
+            return Entry(provider: provider, symbol: symbol, interval: interval, bars: bars.count,
+                         first: bars.first?.time, last: bars.last?.time, bytes: size)
+        }
+        .sorted { ($0.symbol, $0.interval.seconds) < ($1.symbol, $1.interval.seconds) }
+    }
+
+    /// Stored bars only; never asks the provider.
+    public func stored(provider: String, symbol: String, interval: BarInterval) -> [Bar] {
+        cached(key(provider, symbol, interval))
+    }
+
+    /// Splits as last fetched, by provider and symbol.
+    public func storeSplits(_ splits: [StockSplit], provider: String, symbol: String) {
+        let url = directory.appendingPathComponent("splits", isDirectory: true)
+        try? FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
+        try? JSONEncoder.app.encode(splits).write(to: url.appendingPathComponent(key(provider, symbol, .d1) + ".json"), options: .atomic)
+    }
+
+    public func storedSplits(provider: String, symbol: String) -> [StockSplit]? {
+        let url = directory.appendingPathComponent("splits/" + key(provider, symbol, .d1) + ".json")
+        return try? JSONDecoder.app.decode([StockSplit].self, from: Data(contentsOf: url))
+    }
+
+    public func totalBytes() -> Int {
+        let e = FileManager.default.enumerator(at: directory, includingPropertiesForKeys: [.fileSizeKey])
+        var n = 0
+        while let u = e?.nextObject() as? URL { n += (try? u.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0 }
+        return n
+    }
+
+    /// Removes one entry's bars.
+    public func remove(provider: String, symbol: String, interval: BarInterval) {
+        let k = key(provider, symbol, interval)
+        memory[k] = nil
+        try? FileManager.default.removeItem(at: directory.appendingPathComponent(k + ".json"))
+        backfills?[k] = nil
+        if let b = backfills { try? JSONEncoder.app.encode(b).write(to: directory.appendingPathComponent("backfills.json"), options: .atomic) }
+    }
 }

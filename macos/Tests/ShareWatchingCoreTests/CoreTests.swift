@@ -1403,3 +1403,56 @@ actor PlannerTransport {
         #expect(await t.sent.count == 2)
     }
 }
+
+@Suite struct LocalAPITests {
+    static let d0 = Date(timeIntervalSince1970: 1_796_256_000)   // 2026-12-03 00:00 UTC
+    func store() -> LocalStore {
+        let daily = (0..<5).map { i in Bar(time: Self.d0.addingTimeInterval(Double(i - 4) * 86_400), open: 10, high: 12, low: 9, close: 10 + Double(i), volume: 1000) }
+        let m5 = (0..<3).map { i in Bar(time: Self.d0.addingTimeInterval(36_000 + Double(i) * 300), open: 1, high: 1, low: 1, close: 1) }
+        return LocalStore(bars: { _, iv in iv == .d1 ? daily : iv == .m5 ? m5 : [] },
+                          quotes: ["AAPL.US": Quote(symbol: "AAPL.US", price: 110, previousClose: 100, time: Self.d0)],
+                          instruments: [Instrument(symbol: "AAPL.US", name: "Apple Inc", exchange: "US", currency: "USD", type: "Common Stock", providerID: "p"),
+                                        Instrument(symbol: "SPYL.XETRA", name: "SPDR S&P 500", exchange: "XETRA", currency: "EUR", type: "ETF", providerID: "p")],
+                          splits: { _ in [StockSplit(date: Self.d0.addingTimeInterval(-86_400 * 100), ratio: 4, label: "4-for-1")] })
+    }
+
+    @Test func eodAndIntradayInTheAPIsShape() throws {
+        let eod = LocalAPI.run(.eod, "AAPL.US", from: Self.d0.addingTimeInterval(-2 * 86_400), to: Self.d0, store: store()) as! [[String: Any]]
+        #expect(eod.count == 3)
+        #expect(eod.last?["date"] as? String == "2026-12-03" && (eod.last?["close"] as? NSDecimalNumber)?.doubleValue == 14 && eod.last?["volume"] as? Int == 1000)
+        let intra = LocalAPI.run(.intraday, "AAPL.US", from: Self.d0, to: Self.d0, interval: .m5, store: store()) as! [[String: Any]]
+        #expect(intra.count == 3 && intra[0]["datetime"] as? String == "2026-12-03 10:00:00" && intra[0]["gmtoffset"] as? Int == 0)
+    }
+
+    @Test func quotesSearchListsSplitsCoverage() {
+        let rt = LocalAPI.run(.realTime, "aapl.us", from: .now, to: .now, store: store()) as! [String: Any]
+        #expect((rt["close"] as? NSDecimalNumber)?.doubleValue == 110 && (rt["change_p"] as? NSDecimalNumber)?.doubleValue == 10)
+        let found = LocalAPI.run(.search, "apple", from: .now, to: .now, store: store()) as! [[String: Any]]
+        #expect(found.count == 1 && found[0]["Code"] as? String == "AAPL" && found[0]["Exchange"] as? String == "US")
+        let list = LocalAPI.run(.exchangeSymbolList, "xetra", from: .now, to: .now, store: store()) as! [[String: Any]]
+        #expect(list.map { $0["Code"] as? String } == ["SPYL"])
+        let sp = LocalAPI.run(.splits, "AAPL.US", from: Self.d0.addingTimeInterval(-86_400 * 365), to: Self.d0, store: store()) as! [[String: Any]]
+        #expect(sp.first?["split"] as? String == "4.000000/1.000000")
+        let cov = LocalAPI.run(.coverage, "AAPL.US", from: .now, to: .now, store: store()) as! [[String: Any]]
+        #expect(cov.map { $0["interval"] as? String } == ["5m", "1D"])
+        #expect(LocalAPI.text(cov).contains("\"bars\" : 5"))
+        let text = LocalAPI.text(LocalAPI.run(.realTime, "AAPL.US", from: .now, to: .now,
+            store: LocalStore(bars: { _, _ in [] }, quotes: ["AAPL.US": Quote(symbol: "AAPL.US", price: 109.24)], instruments: [], splits: { _ in nil })))
+        #expect(text.contains("109.24") && !text.contains("109.2399"))
+    }
+
+    @Test func inventoryListsWhatIsStored() async throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("bc-\(UUID())")
+        let cache = BarCache(directory: dir)
+        let fake = DemoProvider(id: "demo")
+        _ = try await cache.bars(provider: fake, symbol: "DEMO_X.US", interval: .d1,
+                                 range: DateInterval(start: .now.addingTimeInterval(-20 * 86_400), end: .now))
+        let inv = await cache.inventory(providers: ["demo", "other"])
+        #expect(inv.count == 1 && inv[0].symbol == "DEMO_X.US" && inv[0].interval == .d1 && inv[0].bars > 5 && inv[0].bytes > 0)
+        await cache.storeSplits([StockSplit(date: .now, ratio: 2, label: "2-for-1")], provider: "demo", symbol: "DEMO_X.US")
+        #expect(await cache.storedSplits(provider: "demo", symbol: "DEMO_X.US")?.first?.ratio == 2)
+        await cache.remove(provider: "demo", symbol: "DEMO_X.US", interval: .d1)
+        #expect(await cache.inventory(providers: ["demo"]).isEmpty)
+        try? FileManager.default.removeItem(at: dir)
+    }
+}

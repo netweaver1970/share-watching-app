@@ -104,7 +104,7 @@ public protocol MarketDataProvider: Sendable {
     func splits(for symbol: String, from: Date) async throws -> [StockSplit]
 }
 
-public struct StockSplit: Hashable, Sendable {
+public struct StockSplit: Codable, Hashable, Sendable {
     public var date: Date
     /// New units per old unit.
     public var ratio: Double

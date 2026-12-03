@@ -66,8 +66,15 @@ struct ShareWatchingApp: App {
                     .keyboardShortcut("r", modifiers: .command)
                 Button("Show Portfolio") { model.selection = .portfolio }
                     .keyboardShortcut("p", modifiers: [.command, .shift])
+                Divider()
+                DataBrowserButton()
             }
         }
+
+        Window("Data Browser", id: "data-browser") {
+            DataBrowser().environment(model)
+        }
+        .defaultSize(width: 900, height: 640)
 
         WindowGroup("Chart", id: "chart", for: String.self) { $target in
             ChartWindow(target: $target)
@@ -118,4 +125,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { !Self.keepRunning }
+}
+
+struct DataBrowserButton: View {
+    @Environment(\.openWindow) private var openWindow
+    var body: some View {
+        Button("Data Browser…") { openWindow(id: "data-browser") }
+            .keyboardShortcut("d", modifiers: [.command, .option])
+    }
 }

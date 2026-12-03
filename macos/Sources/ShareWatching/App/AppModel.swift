@@ -814,6 +814,7 @@ extension AppModel {
             let first = data.transactions.filter { $0.instrument.id == inst.id && $0.kind == .buy }.map(\.date).min() ?? .distantPast
             do {
                 let splits = try await p.splits(for: inst.symbol, from: first)
+                await cache.storeSplits(splits, provider: inst.providerID, symbol: inst.symbol)
                 out += PortfolioMath.splitSuggestions(splits, instrument: inst, trades: data.transactions)
             } catch ProviderError.unsupported {
             } catch {
