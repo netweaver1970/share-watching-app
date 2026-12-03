@@ -27,7 +27,7 @@ struct TriggerEventsView: View {
                     .textFieldStyle(.roundedBorder).frame(width: 240)
             }
             Text("Each time a chart's trigger fires on the newest bar. Daily charts of your watchlist symbols are checked in the background with the live price; other intervals while their chart is open. The last 500 are kept.")
-                .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                .foregroundStyle(.secondary)
             if model.data.triggerEvents.isEmpty {
                 ContentUnavailableView("No trigger events yet", systemImage: "bolt.horizontal",
                                        description: Text("Add triggers to a chart on its Triggers tab."))
