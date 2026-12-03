@@ -39,6 +39,15 @@ final class AppModel {
     /// ECB exchange rates (cached on disk; nil until first loaded).
     var fx: FXTable?
     private var fxFetching = false
+    /// EODHD real-time streams by provider id, and the bookkeeping of what they deliver.
+    var streams: [String: EODHDStream] = [:]
+    var streamLastTick: [String: Date] = [:]       // by Instrument.id
+    var streamSilentOpen: [String: TimeInterval] = [:]
+    var streamFallback: Set<String> = []          // silent while the market was open: polled again
+    var planAccountRead: Set<String> = []         // provider ids, this run
+    var planProbed: Set<String> = []
+    var planProbeRetry: [String: Date] = [:]
+    var lastSilenceCheck: Date?
 
     let secrets: any SecretStore
     let cache: BarCache
@@ -81,7 +90,10 @@ final class AppModel {
     func provider(_ configID: String) throws -> any MarketDataProvider {
         if let p = providers[configID] { return p }
         guard let c = config(configID) else { throw ProviderError.notConfigured("provider \(configID) was removed") }
-        let p = try ProviderRegistry.shared.make(c, secrets: secrets)
+        var cfg = c
+        // The provider's capabilities follow what the plan was found to allow.
+        if let f = data.planFeatures[configID] { cfg.values.merge(f.providerValues) { _, new in new } }
+        let p = try ProviderRegistry.shared.make(cfg, secrets: secrets)
         providers[configID] = p
         return p
     }
@@ -107,7 +119,12 @@ final class AppModel {
         providers[id] = nil
         secretsRevision += 1
         pausedUntil[id] = nil  // a new key may come with a new allowance
-        Task { await refreshQuotes(force: true) }
+        // A new key may come with another plan: learn it again.
+        forgetPlan(id)
+        Task {
+            await checkPlans()
+            await refreshQuotes(force: true)
+        }
     }
 
     func hasSecret(field: String, provider id: String) -> Bool {
@@ -175,7 +192,14 @@ final class AppModel {
     func bars(for inst: Instrument, interval: BarInterval) async throws -> [Bar] {
         let p = try provider(inst.providerID)
         let range = DateInterval(start: .now.addingTimeInterval(-interval.defaultLookback), end: .now)
-        return try await cache.bars(provider: p, symbol: inst.symbol, interval: interval, range: range)
+        do {
+            let b = try await cache.bars(provider: p, symbol: inst.symbol, interval: interval, range: range)
+            if interval.isIntraday, !b.isEmpty { learnPlan(inst.providerID) { EODHDPlan.intradayServed(to: &$0) } }
+            return b
+        } catch ProviderError.notInPlan(let what) where what.contains("intraday") {
+            learnPlan(inst.providerID) { EODHDPlan.intradayRefused(symbol: inst.symbol, to: &$0) }
+            throw ProviderError.notInPlan(what)
+        }
     }
 
     /// Daily bars over the longest history the provider gives (for context, comparison, backtests).
@@ -282,7 +306,10 @@ final class AppModel {
     func startRefreshing() {
         refreshTask?.cancel()
         refreshTask = Task { [weak self] in
+            await self?.checkPlans()
             while !Task.isCancelled {
+                await self?.checkPlans()
+                self?.checkStreamSilence()
                 await self?.refreshQuotes()
                 self?.checkPlan()
                 await self?.refreshFX()
@@ -302,6 +329,8 @@ final class AppModel {
     func refreshQuotes(force: Bool = false) async {
         var symbols = Set(allItems.map(\.instrument))
         for t in data.transactions { symbols.insert(t.instrument) }
+        // Streamed symbols come in live; they are polled once for the previous close only.
+        symbols = symbols.filter { !(isStreamed($0) && quotes[$0.id] != nil) }
         let byProvider = Dictionary(grouping: symbols, by: \.providerID)
         let now = Date.now
         await withTaskGroup(of: (String, [Instrument], Result<[Quote], Error>).self) { group in
@@ -588,5 +617,149 @@ extension AppModel {
             throw LLMError.badResponse("the answer was not in the expected format")
         }
         return (reply, answer.model)
+    }
+}
+
+extension AppModel {
+    // MARK: EODHD plan features
+
+    func isEODHD(_ pid: String) -> Bool { config(pid)?.kind == ProviderRegistry.eodhd }
+
+    func planFeatures(_ pid: String) -> PlanFeatures? { isEODHD(pid) ? data.planFeatures[pid] : nil }
+
+    func forgetPlan(_ pid: String) {
+        data.planFeatures[pid] = nil
+        planAccountRead.remove(pid)
+        planProbed.remove(pid)
+        planProbeRetry[pid] = nil
+        streams[pid]?.stop()
+        streams[pid] = nil
+        streamFallback = streamFallback.filter { !$0.hasPrefix(pid + ":") }
+    }
+
+    /// Changes what is known of a provider's plan and applies it.
+    func learnPlan(_ pid: String, _ change: (inout PlanFeatures) -> Void) {
+        guard isEODHD(pid), var f = data.planFeatures[pid] else { return }
+        let before = f
+        change(&f)
+        guard f != before else { return }
+        data.planFeatures[pid] = f
+        providers[pid] = nil
+    }
+
+    /// EODHD providers in use (watchlists, portfolio or active) and their keys.
+    var eodhdInUse: [(id: String, key: String)] {
+        let used = Set(knownInstruments.map(\.providerID)).union([data.activeProviderID])
+        return data.providers.filter { $0.kind == ProviderRegistry.eodhd && used.contains($0.id) }.compactMap { c in
+            guard let k = secrets.get(account: c.id + ".apiKey"), !k.isEmpty else { return nil }
+            return (c.id, k)
+        }
+    }
+
+    /// Learns what each EODHD plan allows, without spending API calls: the account once a run
+    /// (/user is free), and the stream test at start (retried after 5 minutes when inconclusive).
+    func checkPlans() async {
+        for (pid, key) in eodhdInUse {
+            let h = EODHDPlan.keyHash(key)
+            var f = data.planFeatures[pid].flatMap { $0.keyHash == h ? $0 : nil } ?? PlanFeatures(keyHash: h)
+            let before = data.planFeatures[pid]
+            if !planAccountRead.contains(pid), let p = try? provider(pid) as? EODHDProvider {
+                planAccountRead.insert(pid)
+                if let o = try? await p.account() { EODHDPlan.applyAccount(o, to: &f) }
+            }
+            if !planProbed.contains(pid), (planProbeRetry[pid] ?? .distantPast) <= .now {
+                let (a, why) = await EODHDStream.probe(key: key)
+                if a == .unknown { planProbeRetry[pid] = .now.addingTimeInterval(300) } else { planProbed.insert(pid) }
+                f.realtime = a
+                f.realtimeNote = why
+                f.checked = .now
+            }
+            if f != before {
+                data.planFeatures[pid] = f
+                providers[pid] = nil
+            }
+            updateStream(pid, key: key)
+        }
+    }
+
+    /// Instruments whose quotes come from a live stream.
+    func isStreamed(_ inst: Instrument) -> Bool {
+        planFeatures(inst.providerID)?.realtime == .yes && streams[inst.providerID] != nil
+            && !streamFallback.contains(inst.id) && EODHDPlan.stream(for: inst.symbol) != nil
+    }
+
+    func updateStream(_ pid: String, key: String) {
+        guard data.planFeatures[pid]?.realtime == .yes else {
+            streams[pid]?.stop()
+            streams[pid] = nil
+            return
+        }
+        var codes: [EODHDPlan.Stream: Set<String>] = [:]
+        for i in knownInstruments where i.providerID == pid && !streamFallback.contains(i.id) {
+            if let m = EODHDPlan.stream(for: i.symbol) { codes[m.stream, default: []].insert(m.code) }
+        }
+        if streams[pid] == nil {
+            streams[pid] = EODHDStream(key: key, onTick: { [weak self] s, code, price, t in
+                Task { @MainActor in self?.streamTick(pid, s, code, price, t) }
+            }, onRefused: { [weak self] why in
+                Task { @MainActor in self?.streamRefused(pid, why) }
+            })
+        }
+        streams[pid]?.update(codes)
+    }
+
+    func streamTick(_ pid: String, _ s: EODHDPlan.Stream, _ code: String, _ price: Double, _ t: Date) {
+        for i in knownInstruments where i.providerID == pid {
+            guard let m = EODHDPlan.stream(for: i.symbol), m.stream == s, m.code.caseInsensitiveCompare(code) == .orderedSame else { continue }
+            quotes[i.id] = Quote(symbol: i.symbol, price: price, previousClose: quotes[i.id]?.previousClose, time: t, delayed: false)
+            streamLastTick[i.id] = .now
+            streamSilentOpen[i.id] = nil
+        }
+    }
+
+    func streamRefused(_ pid: String, _ why: String) {
+        learnPlan(pid) { $0.realtime = .no; $0.realtimeNote = why }
+        streams[pid]?.stop()
+        streams[pid] = nil
+    }
+
+    /// An authorised stream does not prove every symbol streams (a test plan streams only a few).
+    /// A streamed symbol that stays silent for 3 minutes of open market is polled again for this
+    /// session; one that delivered once stays streamed.
+    func checkStreamSilence(now: Date = .now) {
+        let elapsed = lastSilenceCheck.map { now.timeIntervalSince($0) } ?? 0
+        lastSilenceCheck = now
+        let phase = TradingWindow.status(at: now).phase
+        let usOpen = phase == .us || phase == .overlap
+        var changed = Set<String>()
+        for i in knownInstruments where isStreamed(i) && streamLastTick[i.id] == nil {
+            guard let m = EODHDPlan.stream(for: i.symbol), m.stream != .us || usOpen else { continue }
+            let s = (streamSilentOpen[i.id] ?? 0) + elapsed
+            streamSilentOpen[i.id] = s
+            if s >= 180 {
+                streamFallback.insert(i.id)
+                changed.insert(i.providerID)
+            }
+        }
+        for pid in changed {
+            if let key = secrets.get(account: pid + ".apiKey") { updateStream(pid, key: key) }
+            lastPoll[pid] = nil
+        }
+    }
+
+    /// Intervals the plan lacks for this instrument's provider (shown greyed out).
+    func lockedIntervals(for inst: Instrument) -> Set<BarInterval> {
+        planFeatures(inst.providerID)?.intraday == .no ? Set(BarInterval.allCases.filter(\.isIntraday)) : []
+    }
+
+    /// The interval a chart can load: daily when the plan has no intraday prices.
+    func usableInterval(_ iv: BarInterval, for inst: Instrument) -> BarInterval {
+        lockedIntervals(for: inst).contains(iv) ? .d1 : iv
+    }
+
+    /// Why intraday is locked for this instrument's provider, nil when it isn't.
+    func intradayLockNote(_ inst: Instrument) -> String? {
+        guard let f = planFeatures(inst.providerID), f.intraday == .no else { return nil }
+        return f.intradayNote.isEmpty ? "Your EODHD plan has no intraday prices." : f.intradayNote
     }
 }

@@ -104,6 +104,8 @@ public struct AppData: Codable, Sendable {
     /// The investor's preferences for the advisor, and the language model it may ask.
     public var profile = InvestorProfile()
     public var llm = LLMSettings()
+    /// What each EODHD key's plan allows, by provider configuration id.
+    public var planFeatures: [String: PlanFeatures] = [:]
 
     public static var initial: AppData {
         let demo = ProviderConfiguration(id: "demo", kind: ProviderRegistry.demo, name: "Demo (synthetic)")
@@ -148,6 +150,7 @@ extension AppData {
         baseCurrency = try c.decodeIfPresent(String.self, forKey: .baseCurrency) ?? "EUR"
         profile = (try? c.decodeIfPresent(InvestorProfile.self, forKey: .profile)) ?? InvestorProfile()
         llm = (try? c.decodeIfPresent(LLMSettings.self, forKey: .llm)) ?? LLMSettings()
+        planFeatures = (try? c.decodeIfPresent([String: PlanFeatures].self, forKey: .planFeatures)) ?? [:]
         convertCurrencies = try c.decodeIfPresent(Bool.self, forKey: .convertCurrencies) ?? true
     }
 

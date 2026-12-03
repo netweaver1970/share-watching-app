@@ -1081,3 +1081,91 @@ final class FakeHTTP: @unchecked Sendable {
         }
     }
 }
+
+@Suite struct EODHDPlanTests {
+    @Test func accountFeedsDecideIntraday() {
+        var f = PlanFeatures(keyHash: "h")
+        EODHDPlan.applyAccount(["subscriptionType": "free", "availableDataFeeds": ["EOD Historical Data", "Fundamentals"]], to: &f)
+        #expect(f.subscription == "free" && f.feedsKnown && f.intraday == .no && f.intradayNote.contains("no intraday"))
+        var g = PlanFeatures(keyHash: "h")
+        EODHDPlan.applyAccount(["subscriptionType": "commercial", "availableDataFeeds": ["All World Extended"]], to: &g)
+        #expect(g.intraday == .yes)
+        var u = PlanFeatures(keyHash: "h")
+        EODHDPlan.applyAccount(["subscriptionType": "test"], to: &u)  // no feed list: stays unknown
+        #expect(!u.feedsKnown && u.intraday == .unknown)
+        #expect(EODHDPlan.keyHash("abc") == EODHDPlan.keyHash("abc") && EODHDPlan.keyHash("abc").count == 16 && EODHDPlan.keyHash("abc") != "abc")
+    }
+
+    @Test func streamTestAnswers() {
+        #expect(EODHDPlan.probeAnswer(#"{"status_code":200,"message":"Authorized"}"#)?.0 == .yes)
+        #expect(EODHDPlan.probeAnswer(#"{"status":403,"message":"Server error"}"#)?.0 == .no)
+        #expect(EODHDPlan.probeAnswer(#"{"s":"AAPL","p":190.1,"t":1700000000000}"#)?.0 == .yes)
+        #expect(EODHDPlan.probeAnswer("hello") == nil)
+        #expect(EODHDPlan.probeAnswer(#"{"other":1}"#) == nil)
+    }
+
+    @Test func refusalsNeedOneUSOrTwoSymbols() {
+        var f = PlanFeatures(keyHash: "h")
+        EODHDPlan.intradayRefused(symbol: "SPYL.XETRA", to: &f)
+        #expect(f.intraday == .unknown)
+        EODHDPlan.intradayRefused(symbol: "SPYL.XETRA", to: &f)  // the same symbol again does not count twice
+        #expect(f.intraday == .unknown)
+        EODHDPlan.intradayRefused(symbol: "CSPX.AS", to: &f)
+        #expect(f.intraday == .no)
+        var g = PlanFeatures(keyHash: "h")
+        EODHDPlan.intradayRefused(symbol: "AAPL.US", to: &g)
+        #expect(g.intraday == .no)
+        var h = PlanFeatures(keyHash: "h")
+        EODHDPlan.intradayServed(to: &h)
+        #expect(h.intraday == .yes)
+        EODHDPlan.intradayRefused(symbol: "AAPL.US", to: &h)  // served once: a later 403 is about that market
+        #expect(h.intraday == .no)
+    }
+
+    @Test func streamSymbolsAndTicks() {
+        #expect(EODHDPlan.stream(for: "AAPL.US")! == (.us, "AAPL"))
+        #expect(EODHDPlan.stream(for: "BTC-USD.CC")! == (.crypto, "BTC-USD"))
+        #expect(EODHDPlan.stream(for: "EURUSD.FOREX")! == (.forex, "EURUSD"))
+        #expect(EODHDPlan.stream(for: "SPYL.XETRA") == nil)
+        let t = EODHDPlan.tick(#"{"s":"AAPL","p":190.5,"v":10,"t":1700000000000}"#, stream: .us)!
+        #expect(t.code == "AAPL" && t.price == 190.5 && t.time == Date(timeIntervalSince1970: 1_700_000_000))
+        #expect(EODHDPlan.tick(#"{"s":"EURUSD","a":1.1,"b":1.0,"t":1}"#, stream: .forex)?.price == 1.05)
+        #expect(EODHDPlan.tick(#"{"status_code":200,"message":"Authorized"}"#, stream: .us) == nil)
+    }
+
+    @Test func providerFollowsThePlan() async throws {
+        let http = FakeHTTP()
+        http.answers = [("intraday/", 403, #"{"message":"Forbidden"}"#)]
+        let open = try EODHDProvider(id: "e", settings: ProviderSettings(values: ["apiKey": "k"]), fetch: http.fetcher)
+        #expect(open.capabilities.intervals.contains(.m5) && !open.capabilities.streaming)
+        let range = DateInterval(start: .now.addingTimeInterval(-86_400), end: .now)
+        do {
+            _ = try await open.bars(for: "AAPL.US", interval: .m5, range: range)
+            Issue.record("expected a refusal")
+        } catch ProviderError.notInPlan {
+        } catch { Issue.record("wrong error \(error)") }
+        let locked = try EODHDProvider(id: "e", settings: ProviderSettings(values: ["apiKey": "k", "plan.intraday": "no", "plan.realtime": "yes"]),
+                                       fetch: http.fetcher)
+        #expect(!locked.capabilities.intervals.contains(.m5) && locked.capabilities.intervals.contains(.d1) && locked.capabilities.streaming)
+        let before = http.requests.count
+        do {
+            _ = try await locked.bars(for: "AAPL.US", interval: .h1, range: range)
+            Issue.record("expected a refusal")
+        } catch ProviderError.notInPlan {
+        } catch { Issue.record("wrong error \(error)") }
+        #expect(http.requests.count == before)  // locked: no request spent
+    }
+
+    @Test func oldFilesLoadWithoutPlanFeatures() throws {
+        var d = AppData.initial
+        d.planFeatures["eodhd"] = PlanFeatures(keyHash: "x")
+        let json = try JSONEncoder().encode(d)
+        #expect(try JSONDecoder().decode(AppData.self, from: json).planFeatures["eodhd"]?.keyHash == "x")
+        var obj = try JSONSerialization.jsonObject(with: json) as! [String: Any]
+        obj["planFeatures"] = nil
+        obj["profile"] = nil
+        obj["llm"] = nil
+        let old = try JSONDecoder().decode(AppData.self, from: JSONSerialization.data(withJSONObject: obj))
+        #expect(old.planFeatures.isEmpty && old.llm.kind == .anthropic && old.profile.horizonYears == 10)
+    }
+}

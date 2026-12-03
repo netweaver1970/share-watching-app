@@ -8,9 +8,17 @@ public struct EODHDProvider: MarketDataProvider {
     let apiKey: String
     let baseURL: URL
     let fetch: HTTPFetcher
+    /// What the plan was found to allow (see EODHDPlan): intraday prices, real-time streaming.
+    let intraday: Availability
+    let realtime: Availability
+
+    public static let intradayIntervals: Set<BarInterval> = [.m1, .m5, .h1]
 
     public var capabilities: ProviderCapabilities {
-        ProviderCapabilities(intervals: [.m1, .m5, .h1, .d1, .w1, .mn1], minPollSeconds: 300)  // quotes are delayed 15–20 min anyway, and every poll costs requests
+        // Without intraday prices only daily, weekly and monthly bars. Until a stream is
+        // confirmed quotes are polled (delayed 15–20 min, and every poll costs requests).
+        ProviderCapabilities(intervals: intraday == .no ? [.d1, .w1, .mn1] : [.m1, .m5, .h1, .d1, .w1, .mn1],
+                             streaming: realtime == .yes, minPollSeconds: 300)
     }
 
     public init(id: String, settings: ProviderSettings, fetch: @escaping HTTPFetcher = HTTP.live) throws {
@@ -19,6 +27,8 @@ public struct EODHDProvider: MarketDataProvider {
         self.apiKey = key
         self.baseURL = URL(string: settings["baseURL"] ?? "https://eodhd.com/api/")!
         self.fetch = fetch
+        self.intraday = settings["plan.intraday"].flatMap(Availability.init(rawValue:)) ?? .unknown
+        self.realtime = settings["plan.realtime"].flatMap(Availability.init(rawValue:)) ?? .unknown
     }
 
     func url(_ path: String, _ query: [String: String] = [:]) -> URL {
@@ -59,9 +69,16 @@ public struct EODHDProvider: MarketDataProvider {
             var from = range.start
             while from < range.end {
                 let to = min(range.end, from.addingTimeInterval(maxDays * 86_400))
-                let rows = try await get("intraday/\(symbol)", ["interval": interval.rawValue,
+                guard intraday != .no else { throw ProviderError.notInPlan("intraday prices") }
+                let rows: Any
+                do {
+                    rows = try await get("intraday/\(symbol)", ["interval": interval.rawValue,
                                                                 "from": TimeFormat.unixSeconds.format(from),
                                                                 "to": TimeFormat.unixSeconds.format(to)])
+                } catch ProviderError.unauthorized {
+                    // The key works for other data, so a 403 here is the plan (or this market).
+                    throw ProviderError.notInPlan("intraday prices")
+                }
                 out += Self.parseBars(rows, timeKey: "timestamp", format: .unixSeconds)
                 from = to
             }
@@ -102,8 +119,13 @@ public struct EODHDProvider: MarketDataProvider {
         }
     }
 
+    /// The account (/user): plan name, allowance and data feeds. It costs no API call.
+    public func account() async throws -> [String: Any] {
+        try await get("user") as? [String: Any] ?? [:]
+    }
+
     public func testConnection() async throws -> String {
-        let user = try await get("user") as? [String: Any] ?? [:]
+        let user = try await account()
         let plan = JSONPath.string(user["subscriptionType"]) ?? "unknown plan"
         let used = JSONPath.string(user["apiRequests"]) ?? "?"
         let limit = JSONPath.string(user["dailyRateLimit"]) ?? "?"

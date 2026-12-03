@@ -107,6 +107,9 @@ struct SpecEditor: View {
     var instrument: Instrument?
     @State private var levelsText = ""
 
+    /// The plan has no intraday prices: per-day indicators (session opens, daily VWAP) are locked.
+    var noIntraday: Bool { instrument.map { model.intradayLockNote($0) != nil } ?? false }
+
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
             Picker("Type", selection: Binding(get: { spec.kind }, set: { k in
@@ -135,7 +138,13 @@ struct SpecEditor: View {
             if spec.usesAnchor {
                 Picker("Restarts each", selection: $spec.anchor) {
                     if spec.kind == .vwap { Text("Automatic (day intraday, else all history)").tag(PeriodAnchor?.none) }
-                    ForEach(PeriodAnchor.allCases.filter { spec.kind == .vwap || $0 != .all }) { Text($0.rawValue).tag(Optional($0)) }
+                    ForEach(PeriodAnchor.allCases.filter { spec.kind == .vwap || $0 != .all }) {
+                        Text($0.rawValue).tag(Optional($0)).disabled($0 == .day && noIntraday)
+                    }
+                }
+                if noIntraday {
+                    Label("Daily restarts need intraday prices, which your plan doesn't include.", systemImage: "lock.fill")
+                        .font(.caption).foregroundStyle(.secondary)
                 }
             }
             if spec.kind == .vwap {

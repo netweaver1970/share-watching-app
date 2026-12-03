@@ -178,6 +178,7 @@ struct StatusBar: View {
                     .foregroundStyle(.orange).lineLimit(2)
             }
             TradingBadge()
+            PlanBadges()
             if let t = model.lastRefresh {
                 Text("Quotes updated \(t.formatted(date: .omitted, time: .standard))").foregroundStyle(.secondary)
             }
@@ -207,5 +208,45 @@ enum Fmt {
     static func color(_ v: Double?) -> Color {
         guard let v else { return .secondary }
         return v > 0 ? .green : v < 0 ? .red : .secondary
+    }
+}
+
+/// What the EODHD plan allows: real-time stream and intraday prices (hover for details).
+struct PlanBadges: View {
+    @Environment(AppModel.self) private var model
+
+    var body: some View {
+        let shown = model.eodhdInUse.compactMap { p in model.data.planFeatures[p.id].map { (p.id, $0) } }
+        ForEach(shown, id: \.0) { pid, f in
+            HStack(spacing: 10) {
+                badge("Real-time", f.realtime, yes: "bolt.fill", no: "clock")
+                badge("Intraday", f.intraday, yes: "chart.bar.fill", no: "lock.fill")
+            }
+            .help(details(pid, f))
+        }
+    }
+
+    func badge(_ title: String, _ a: Availability, yes: String, no: String) -> some View {
+        Label(title, systemImage: a == .yes ? yes : a == .no ? no : "questionmark.circle")
+            .foregroundStyle(a == .yes ? Color.green : a == .no ? Color.secondary : Color.orange)
+            .strikethrough(a == .no)
+    }
+
+    func details(_ pid: String, _ f: PlanFeatures) -> String {
+        var lines = ["\(model.config(pid)?.name ?? "EODHD")" + (f.subscription.map { " · plan: \($0)" } ?? "")]
+        switch f.realtime {
+        case .yes:
+            let n = model.knownInstruments.filter { $0.providerID == pid && model.isStreamed($0) }.count
+            lines.append("Real-time: yes. \(n) symbol\(n == 1 ? "" : "s") streamed live (US, crypto, forex); others are polled, delayed.")
+        case .no: lines.append("Real-time: no. Quotes are delayed (15–20 min) and polled. " + f.realtimeNote)
+        case .unknown: lines.append("Real-time: not known yet, so quotes are polled (delayed). " + f.realtimeNote)
+        }
+        switch f.intraday {
+        case .yes: lines.append("Intraday: yes. " + f.intradayNote)
+        case .no: lines.append("Intraday: no. Intraday intervals and per-day indicators are locked; charts show daily bars. " + f.intradayNote)
+        case .unknown: lines.append("Intraday: not known yet; learnt from the first intraday request.")
+        }
+        if let c = f.checked { lines.append("Stream tested \(c.formatted(date: .abbreviated, time: .shortened)).") }
+        return lines.joined(separator: "\n")
     }
 }

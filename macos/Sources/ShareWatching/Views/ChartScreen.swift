@@ -124,7 +124,14 @@ struct ChartScreen: View {
     /// Swift Charts only draws fixed-width marks on a numeric axis, so bar width follows the zoom.
     var barWidth: CGFloat { max(1, (paneWidth - 60) / CGFloat(visible + 2) * 0.72) }
 
-    private var settings: ChartSettings { model.chart(for: instrument.id) }
+    /// The chart as shown: an intraday interval the plan lacks shows daily bars (the saved
+    /// interval is kept, so it comes back when the plan allows it).
+    private var settings: ChartSettings {
+        var s = model.chart(for: instrument.id)
+        s.interval = model.usableInterval(s.interval, for: instrument)
+        return s
+    }
+    private var intervalLocked: Bool { model.chart(for: instrument.id).interval != settings.interval }
     private var chart: Binding<ChartSettings> { model.chartBinding(instrument.id) }
     @Environment(\.undoManager) private var undoManager
     @State private var savingSetup = false
@@ -143,6 +150,15 @@ struct ChartScreen: View {
                 }
                 .font(.callout).padding(.horizontal, 14).padding(.vertical, 5)
                 .background(Color.accentColor.opacity(0.12))
+            }
+            if intervalLocked, let note = model.intradayLockNote(instrument) {
+                HStack {
+                    Image(systemName: "lock.fill")
+                    Text("Showing daily bars. \(note)")
+                    Spacer()
+                }
+                .font(.callout).padding(.horizontal, 14).padding(.vertical, 5)
+                .background(Color.orange.opacity(0.12))
             }
             Divider()
             if let error {
@@ -310,11 +326,21 @@ struct ChartScreen: View {
     @ToolbarContentBuilder var toolbar: some ToolbarContent {
         @Bindable var model = model
         ToolbarItemGroup {
-            Picker("Interval", selection: chart.interval) {
-                ForEach(model.supportedIntervals(for: instrument)) { Text($0.rawValue).tag($0) }
+            let locked = model.lockedIntervals(for: instrument)
+            let shown = Set(model.supportedIntervals(for: instrument)).union(locked)
+            Picker("Interval", selection: Binding(get: { settings.interval },
+                                                  set: { if !locked.contains($0) { chart.wrappedValue.interval = $0 } })) {
+                ForEach(BarInterval.allCases.filter { shown.contains($0) }) { iv in
+                    if locked.contains(iv) {
+                        Label(iv.rawValue, systemImage: "lock.fill").labelStyle(.titleAndIcon).tag(iv).disabled(true)
+                    } else {
+                        Text(iv.rawValue).tag(iv)
+                    }
+                }
             }
             .pickerStyle(.segmented)
-            .help("Intervals the provider does not serve are built from finer bars")
+            .help(locked.isEmpty ? "Intervals the provider does not serve are built from finer bars"
+                  : (model.intradayLockNote(instrument) ?? "") + " Intraday intervals are greyed out.")
 
             Picker("Style", selection: chart.style) {
                 ForEach(ChartStyle.allCases) { Text($0.rawValue).tag($0) }
