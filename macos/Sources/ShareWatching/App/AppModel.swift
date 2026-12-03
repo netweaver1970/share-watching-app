@@ -17,6 +17,8 @@ final class AppModel {
     var selection: SidebarItem?
     var lastRefresh: Date?
     var showSearch = false
+    /// Bumped on every secret change: Keychain reads are not observable, this makes views refresh.
+    var secretsRevision = 0
 
     let secrets: any SecretStore
     let cache: BarCache
@@ -75,12 +77,16 @@ final class AppModel {
     }
 
     func setSecret(_ value: String, field: String, provider id: String) {
-        secrets.set(value, account: id + "." + field)
+        let ok = secrets.set(value.trimmingCharacters(in: .whitespacesAndNewlines), account: id + "." + field)
+        if !ok { quoteErrors[id] = "Could not write the key to the Keychain" }
         providers[id] = nil
+        secretsRevision += 1
+        Task { await refreshQuotes() }
     }
 
     func hasSecret(field: String, provider id: String) -> Bool {
-        secrets.get(account: id + "." + field) != nil
+        _ = secretsRevision
+        return secrets.get(account: id + "." + field) != nil
     }
 
     // MARK: instruments

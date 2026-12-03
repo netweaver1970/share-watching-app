@@ -143,16 +143,27 @@ struct ProviderEditor: View {
                 Section("Settings") {
                     ForEach(fields) { f in
                         if f.secret {
-                            HStack {
-                                SecureField(f.label, text: Binding(get: { secretDrafts[f.key] ?? "" }, set: { secretDrafts[f.key] = $0 }),
-                                            prompt: Text(model.hasSecret(field: f.key, provider: config.id) ? "•••••• saved in Keychain" : f.placeholder))
-                                Button("Save") {
-                                    model.setSecret(secretDrafts[f.key] ?? "", field: f.key, provider: config.id)
-                                    secretDrafts[f.key] = nil
+                            let saved = model.hasSecret(field: f.key, provider: config.id)
+                            VStack(alignment: .leading, spacing: 4) {
+                                HStack {
+                                    SecureField(f.label, text: Binding(get: { secretDrafts[f.key] ?? "" }, set: { secretDrafts[f.key] = $0 }),
+                                                prompt: Text(saved ? "Type a new key to replace the saved one" : f.placeholder))
+                                        .onSubmit { saveDraft(f.key) }
+                                    Button("Save") { saveDraft(f.key) }
+                                        .disabled((secretDrafts[f.key] ?? "").isEmpty)
+                                    if saved {
+                                        Button("Remove") { model.setSecret("", field: f.key, provider: config.id) }
+                                    }
                                 }
-                                .disabled((secretDrafts[f.key] ?? "").isEmpty)
-                                if model.hasSecret(field: f.key, provider: config.id) {
-                                    Button("Remove") { model.setSecret("", field: f.key, provider: config.id) }
+                                if !(secretDrafts[f.key] ?? "").isEmpty {
+                                    Label("Not saved yet: press Return or Save", systemImage: "exclamationmark.circle")
+                                        .font(.caption).foregroundStyle(.orange)
+                                } else if saved {
+                                    Label("\(f.label) saved in the Keychain", systemImage: "checkmark.seal.fill")
+                                        .font(.caption).foregroundStyle(.green)
+                                } else if !f.optional {
+                                    Label("\(f.label) not set", systemImage: "xmark.circle")
+                                        .font(.caption).foregroundStyle(.secondary)
                                 }
                             }
                         } else {
@@ -170,9 +181,16 @@ struct ProviderEditor: View {
         .onChange(of: config) { model.updateProvider(config) }
     }
 
+    func saveDraft(_ key: String) {
+        guard let v = secretDrafts[key]?.trimmingCharacters(in: .whitespacesAndNewlines), !v.isEmpty else { return }
+        model.setSecret(v, field: key, provider: config.id)
+        secretDrafts[key] = nil
+    }
+
     func test() async {
         testing = true
         defer { testing = false }
+        for k in Array(secretDrafts.keys) { saveDraft(k) }  // test with what was typed
         model.updateProvider(config)
         do {
             let p = try model.provider(config.id)
