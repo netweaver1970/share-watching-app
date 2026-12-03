@@ -5,7 +5,15 @@ import SwiftUI
 
 @main
 struct ShareWatchingApp: App {
-    @State private var model = AppModel()
+    @State private var model = AppModel(store: AppDataStore(directory: ShareWatchingApp.dataDirectory))
+
+    /// `--data-dir <folder>`: keep the settings, watchlists and portfolio there instead of in
+    /// Application Support (for testing, or a second set of data).
+    static var dataDirectory: URL? {
+        let a = CommandLine.arguments
+        guard let i = a.firstIndex(of: "--data-dir"), a.indices.contains(i + 1) else { return nil }
+        return URL(fileURLWithPath: (a[i + 1] as NSString).expandingTildeInPath, isDirectory: true)
+    }
     @NSApplicationDelegateAdaptor(AppDelegate.self) private var delegate
     @AppStorage("showContext") private var showContext = false
     @AppStorage("inspectorTab") private var inspectorTab = "context"
