@@ -23,8 +23,15 @@ affiliate link:**
 
 ## Native macOS app
 
-[`macos/`](macos/README.md) holds a native SwiftUI version for macOS 14+ with a pluggable data
-provider (EODHD, demo, any REST/JSON API configured without code, your own program, or Swift).
+[`macos/`](macos/README.md) holds a native SwiftUI version for macOS 14+. It is a separate
+implementation with a different slant: **no-code indicators** (a builder instead of C++ scripts),
+a **pluggable data provider** (EODHD, demo, any REST/JSON API configured without code, your own
+program, or Swift), and extras for the private investor: an **advisor** with an optional second
+opinion from a language model (Claude, OpenAI, Gemini, Mistral or a local Ollama model), a
+**monthly saving plan**, order costs, Belgian capital gains tax, rebalancing and a backtest.
+See [the comparison](macos/README.md#how-it-differs-from-the-windows-version).
+
+![macOS app](macos/docs/screenshots/indicators.png)
 
 ## Features
 

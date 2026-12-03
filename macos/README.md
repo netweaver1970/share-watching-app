@@ -7,25 +7,78 @@ EODHD, a demo feed, any REST/JSON API you describe without code, your own progra
 
 ```sh
 cd macos
-scripts/make-app.sh            # builds "build/Share Watching.app" (release, ad-hoc signed)
+scripts/make-app.sh            # builds "build/Share Watching.app" (release, signed)
 open "build/Share Watching.app"
 scripts/make-app.sh --install  # also copies it to /Applications
-swift test                     # core tests: indicators, providers, portfolio, cache
+swift test                     # core tests
+scripts/package-release.sh     # universal app, zipped for a release
 ```
 
 `swift run ShareWatching` also works for development, and `open Package.swift` opens it in Xcode.
 
+![Chart with indicators](docs/screenshots/indicators.png)
+
+## How it differs from the Windows version
+
+Both apps share the goal (watch and analyse shares and ETFs with EODHD data) and many ideas, but
+the macOS app is its own implementation, written for macOS, and leans towards the private
+investor who saves monthly into a few ETFs.
+
+| | Windows (Qt/C++) | macOS (SwiftUI) |
+|---|---|---|
+| Indicators | Written in **C++** scripts (NTF), compiled and hot-reloaded; built-ins are editable scripts | **No code**: pick a type and set its inputs in a builder (moving averages, Bollinger, price channel, VWAP, RSI, MACD, stochastic, ATR, rate of change, distance from high, period opens, volume profile, RSI divergence, fills between lines); each comes with a plain-language explanation |
+| Data | EODHD only | **Pluggable**: EODHD, a demo feed, any REST/JSON API described in Settings without code (Binance, Twelve Data, Alpha Vantage templates), your own program, or a Swift type |
+| Windows | Up to eight docked chart windows with layout presets and link groups | One main window plus any number of chart windows (linked or fixed) |
+| Layers | Indicator, trigger and drawing layers with visibility, order, opacity, icon and lock | Drawing layers with the same controls; indicators and triggers are lists per chart |
+| Triggers | Rule builder or indicator alert conditions | Rule builder plus a **scorecard**: how the price did after each past signal, against buying on any day |
+| Advisor | — | **Advisor**: next steps (buy, hold, trim, use the tax allowance) from your portfolio, target mix, monthly plan and preferences, with an optional **second opinion from a language model** (Claude, OpenAI, Gemini, Mistral, or a local Ollama model, your own API key in the Keychain; the page shows exactly what is sent) |
+| Saving plan | — | **Monthly plan**: amount, buy day and broker; each month the orders to place (whole units, with costs), a reminder while the market is open, and a log |
+| Costs and taxes | — | Order costs per broker (Belgian stock exchange tax, commission, currency fee, spread), Belgian capital gains tax with the yearly allowance, rebalancing, compare, and a saving-plan backtest |
+| Alerts | Trigger notifications | Price and indicator alerts, also from the menu bar when the window is closed |
+
+What both have: watchlists, candles to Renko and Kagi, base-currency conversion, a transaction
+portfolio (FIFO or average cost, cash accounts, splits, CSV), drawings anchored to time and price,
+a trigger events list, the EODHD plan detection (real-time stream and intraday lock-out), a request
+planner that spends the daily allowance by priority, a local store with a Data Browser that answers
+like the API, and a demo mode.
+
+## Screenshots
+
+| | |
+|---|---|
+| ![Triggers and scorecard](docs/screenshots/triggers.png) Triggers with the scorecard | ![Drawing layers](docs/screenshots/drawing-layers.png) Drawing layers: a locked support layer and an ideas layer at 50% |
+| ![Advisor](docs/screenshots/advisor-llm.png) Advisor: the app's checks, then an optional second opinion | ![Language models](docs/screenshots/settings-llm.png) Pick a language model and add its key |
+| ![Monthly plan](docs/screenshots/monthly-plan.png) Monthly plan: this month's orders with costs | ![Portfolio](docs/screenshots/portfolio.png) Portfolio with a cash account |
+| ![Trigger events](docs/screenshots/trigger-events.png) Trigger events | ![Data Browser](docs/screenshots/data-browser.png) Data Browser: the local store, queried like the API |
+
+All screenshots use the built-in demo feed (synthetic prices).
+
 ## Features
 
-- Watchlists (several, reorderable) with live quotes and day change, polled at a set interval.
-- Charts (Swift Charts): candles, bars, line, area, Heikin Ashi; 1m to 1M intervals. Intervals a
-  provider does not serve are built locally from finer bars. Drag or scroll to pan, pinch or
-  scroll vertically to zoom, hover for OHLC values.
-- Indicators: SMA, EMA, Bollinger Bands, VWAP (daily anchor intraday), RSI, MACD, volume.
-- Portfolio: buy, sell and dividend transactions; FIFO or average cost; realised and unrealised
-  P/L; CSV import and export.
-- Bar cache: re-opening a chart only asks the provider for bars newer than the cached ones.
+- Watchlists (several, reorderable) with live quotes and day change; EODHD real-time streaming
+  where the plan has it, polling otherwise.
+- Charts (Swift Charts): candles, hollow and volume candles, bars, line, stepped line, area, Heikin
+  Ashi, Renko and Kagi; 1m to 1M. Intervals a provider does not serve are built from finer bars.
+  Drag or scroll to pan, pinch to zoom, hover for values; extra chart windows, linked or fixed.
+- No-code indicators and triggers per chart (or one general setup), saved setups, undo.
+- Drawings (trend line, ray, extended line, horizontal and vertical lines, rectangle, Fibonacci) in
+  layers with visibility, order, opacity, icon and lock.
+- Trigger events list and notifications; price and indicator alerts.
+- Portfolio: buys, sells, dividends, cash deposits and withdrawals, interest, costs and splits
+  (with split suggestions from the provider); FIFO or average cost; CSV import and export.
+- Base currency with ECB rates; order costs per broker; Belgian capital gains tax; rebalancing;
+  compare; saving-plan backtest; monthly plan; advisor.
+- EODHD: plan detection without spending calls, a request planner (priorities, de-duplication,
+  pacing, back-off, a reserve of the daily allowance), the calls left in the status bar.
+- Local store: re-opening a chart only asks for bars newer than the stored ones; the Data Browser
+  (Market → Data Browser…, ⌥⌘D) queries it like the EODHD API without a single request.
 - API keys live in the macOS Keychain, never in the settings file or exported profiles.
+
+## Download
+
+Releases carry a universal app (Apple silicon and Intel). It is signed but not notarized: the first
+time, right-click the app and choose **Open** (or System Settings → Privacy & Security → Open
+Anyway).
 
 ## Choosing a data provider and entering your API key
 
@@ -103,9 +156,7 @@ scripts/make-app.sh          .app bundler
 
 ## Relation to the Qt app
 
-The Qt/C++ app in the repository root is the original (Windows-first, EODHD only). This macOS
-app is a new implementation of its core: watchlist, charts, indicators, portfolio and data
-access. Not ported (yet): user-scripted C++ indicators, drawings, triggers, layers and setups,
-multi-window chart layouts, base-currency conversion, WebSocket streaming.
+The Qt/C++ app in the repository root is the original (Windows-first, EODHD only). This macOS app
+is a separate implementation; see *How it differs from the Windows version* above.
 
 Licence: Apache-2.0, as the rest of the repository.
