@@ -5,13 +5,17 @@ import SwiftUI
 import UniformTypeIdentifiers
 
 struct SettingsView: View {
+    enum Tab: String { case providers, brokers, costs, advisor, general }
+    /// Kept so a button elsewhere (Trade → Brokers…) can open Settings on its tab.
+    @AppStorage("settingsTab") private var tab = Tab.providers.rawValue
+
     var body: some View {
-        TabView {
-            ProvidersSettings().tabItem { Label("Data Providers", systemImage: "antenna.radiowaves.left.and.right") }
-            BrokersSettings().tabItem { Label("Brokers", systemImage: "building.columns") }
-            CostsTaxSettings().tabItem { Label("Costs & Taxes", systemImage: "eurosign.circle") }
-            AdvisorSettings().tabItem { Label("Advisor", systemImage: "sparkles") }
-            GeneralSettings().tabItem { Label("General", systemImage: "gearshape") }
+        TabView(selection: $tab) {
+            ProvidersSettings().tabItem { Label("Data Providers", systemImage: "antenna.radiowaves.left.and.right") }.tag(Tab.providers.rawValue)
+            BrokersSettings().tabItem { Label("Brokers", systemImage: "building.columns") }.tag(Tab.brokers.rawValue)
+            CostsTaxSettings().tabItem { Label("Costs & Taxes", systemImage: "eurosign.circle") }.tag(Tab.costs.rawValue)
+            AdvisorSettings().tabItem { Label("Advisor", systemImage: "sparkles") }.tag(Tab.advisor.rawValue)
+            GeneralSettings().tabItem { Label("General", systemImage: "gearshape") }.tag(Tab.general.rawValue)
         }
     }
 }

@@ -51,7 +51,8 @@ public struct SimulatedBroker: Broker {
         guard let p = await context.price(r.instrument) else { throw BrokerError.noPrice(r.instrument.symbol) }
         var messages: [String] = []
         if r.type == .limit, let l = r.limitPrice, !marketable(r, at: p) {
-            messages.append("The price is \(p.formatted()) now: the order waits until it reaches \(l.formatted()).")
+            let f = FloatingPointFormatStyle<Double>.number.precision(.fractionLength(0...4))
+            messages.append("The price is \(p.formatted(f)) now: the order waits until it reaches \(l.formatted(f)).")
         }
         let value = r.quantity * (r.type == .limit && !marketable(r, at: p) ? (r.limitPrice ?? p) : p)
         return OrderCheck(ok: true, estimatedCash: nil, fees: r.estimatedFees,

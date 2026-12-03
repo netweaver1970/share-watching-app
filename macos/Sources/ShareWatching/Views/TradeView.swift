@@ -9,6 +9,7 @@ import SwiftUI
 struct TradeView: View {
     @Environment(AppModel.self) private var model
     @Environment(\.openSettings) private var openSettings
+    @AppStorage("settingsTab") private var settingsTab = SettingsView.Tab.providers.rawValue
     @State private var brokerID: String?
     @State private var instrument: Instrument?
     @State private var side: OrderSide = .buy
@@ -46,7 +47,7 @@ struct TradeView: View {
                     ticket
                 }
                 OrdersList(selection: $selectedOrder)
-                if let id = selectedOrder, let o = model.data.brokerOrders.first(where: { $0.id == id }) {
+                if let id = selectedOrder, let o = model.data.brokerOrders.first(where: { $0.id == id && !$0.hidden }) {
                     OrderDetail(order: o).id(o.id)
                 }
                 Text("Orders are yours: check them before you confirm. Estimates use the tariff in Settings → Costs & Taxes. Not financial advice.")
@@ -73,6 +74,15 @@ struct TradeView: View {
             if let b = brokerID { model.data.activeBrokerID = b }
             check = nil
         }
+        // "Use first" in Settings moves the ticket to that broker too.
+        .onChange(of: model.data.activeBrokerID) {
+            if let a = model.data.activeBrokerID, a != brokerID, model.brokerConfig(a) != nil { brokerID = a }
+        }
+        // A check or a refusal is about the order as it was: any change makes it stale.
+        .onChange(of: "\(side)|\(quantity)|\(type)|\(limit)|\(duration)|\(isin)|\(accountID ?? "")|\(matchRef ?? "")") {
+            check = nil
+            error = nil
+        }
         .confirmationDialog(confirmTitle, isPresented: $confirming, titleVisibility: .visible) {
             Button(caps?.placesOrders == false ? "Create Ticket" : (caps?.practice == true ? "Place Practice Order" : "Place Order")) { Task { await place() } }
             Button("Cancel", role: .cancel) {}
@@ -88,7 +98,7 @@ struct TradeView: View {
                 Button("Add Practice Broker") { brokerID = model.addBroker(kind: BrokerRegistry.practice) }
                     .buttonStyle(.borderedProminent)
                 Button("Add Me.direct") { brokerID = model.addBroker(kind: BrokerRegistry.ticket, preset: TicketBroker.medirect) }
-                Button("Brokers…") { openSettings() }
+                Button("Brokers…") { openBrokerSettings() }
             }
         }
     }
@@ -108,7 +118,7 @@ struct TradeView: View {
                         .labelsHidden().frame(maxWidth: 260)
                         if let c = caps { MoneyBadge(caps: c, name: config?.name ?? "") }
                         Spacer()
-                        Button("Brokers…") { openSettings() }.controlSize(.small)
+                        Button("Brokers…") { openBrokerSettings() }.controlSize(.small)
                     }
                 }
                 if !accounts.isEmpty {
@@ -208,8 +218,8 @@ struct TradeView: View {
                           systemImage: check.ok ? "checkmark.circle" : "exclamationmark.octagon")
                         .foregroundStyle(check.ok ? .green : .red)
                     ForEach(check.messages, id: \.self) { Text($0).font(.callout).fixedSize(horizontal: false, vertical: true) }
-                    if let f = check.fees { Text("Fees by the broker: \(Fmt.money(f))").font(.callout) }
-                    if let e = check.estimatedCash { Text("Cash needed by the broker: \(Fmt.money(e))").font(.callout) }
+                    if let f = check.fees { Text("Fees by the broker: \(Fmt.money(f))\(accountCurrency.map { " " + $0 } ?? "")").font(.callout) }
+                    if let e = check.estimatedCash { Text("Cash needed by the broker: \(Fmt.money(e))\(accountCurrency.map { " " + $0 } ?? "")").font(.callout) }
                 }
                 .padding(.horizontal, 6)
             }
@@ -296,6 +306,16 @@ struct TradeView: View {
         return lines.joined(separator: "\n")
     }
 
+    var accountCurrency: String? {
+        let a = accounts.first { $0.id == accountID } ?? accounts.first
+        return a.flatMap { $0.currency.isEmpty ? nil : $0.currency }
+    }
+
+    func openBrokerSettings() {
+        settingsTab = SettingsView.Tab.brokers.rawValue
+        openSettings()
+    }
+
     func start() {
         if brokerID == nil || model.brokerConfig(brokerID!) == nil { brokerID = model.activeBroker?.id }
         if let t = model.tradeIntent {
@@ -375,12 +395,14 @@ struct TradeView: View {
             check = nil
             quantity = 0
         } catch {
-            self.error = error.localizedDescription
             // An order kept although its answer went wrong: show it, and don't invite sending it again.
             if let kept = model.data.brokerOrders.first(where: { !before.contains($0.id) }) {
                 selectedOrder = kept.id
                 if kept.status == .unknown { quantity = 0 }
             }
+            // After the fields change: a change clears the message, and this one must stay.
+            let message = error.localizedDescription
+            Task { @MainActor in self.error = message }
         }
     }
 }
@@ -509,8 +531,11 @@ struct OrderDetail: View {
         }
         .onAppear {
             fillQty = max(0, order.request.quantity - order.filledQuantity)
-            fillPrice = order.request.limitPrice ?? model.quotes[order.request.instrument.id]?.price ?? 0
-            fillFees = (order.request.estimatedFees ?? 0) * (order.request.quantity > 0 ? fillQty / order.request.quantity : 1)
+            // Suggestions to overwrite with the broker's note: rounded like a note would show them.
+            let p = order.request.limitPrice ?? model.quotes[order.request.instrument.id]?.price ?? 0
+            let digits = p >= 1 ? 100.0 : 10_000.0
+            fillPrice = (p * digits).rounded() / digits
+            fillFees = ((order.request.estimatedFees ?? 0) * (order.request.quantity > 0 ? fillQty / order.request.quantity : 1) * 100).rounded() / 100
         }
     }
 
