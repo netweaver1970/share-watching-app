@@ -10,6 +10,9 @@ enum SidebarItem: Hashable {
     case costs
     case taxes
     case alerts
+    case rebalance
+    case compare
+    case backtest
 }
 
 @MainActor @Observable
@@ -19,6 +22,8 @@ final class AppModel {
     var quoteErrors: [String: String] = [:]    // by provider config id
     var selection: SidebarItem?
     var lastRefresh: Date?
+    var lastPoll: [String: Date] = [:]
+    var pausedUntil: [String: Date] = [:]
     var showSearch = false
     /// Instrument to open the order-cost sheet for, and the alert being edited.
     var costSheetFor: Instrument?
@@ -90,7 +95,8 @@ final class AppModel {
         if !ok { quoteErrors[id] = "Could not write the key to the Keychain" }
         providers[id] = nil
         secretsRevision += 1
-        Task { await refreshQuotes() }
+        pausedUntil[id] = nil  // a new key may come with a new allowance
+        Task { await refreshQuotes(force: true) }
     }
 
     func hasSecret(field: String, provider id: String) -> Bool {
@@ -116,7 +122,7 @@ final class AppModel {
             data.watchlists[li].items.append(WatchItem(instrument: inst))
         }
         selection = .instrument(inst.id)
-        Task { await refreshQuotes() }
+        Task { await refreshQuotes(force: true) }
     }
 
     func remove(_ itemID: String, from listID: UUID) {
@@ -130,6 +136,19 @@ final class AppModel {
         let p = try provider(inst.providerID)
         let range = DateInterval(start: .now.addingTimeInterval(-interval.defaultLookback), end: .now)
         return try await cache.bars(provider: p, symbol: inst.symbol, interval: interval, range: range)
+    }
+
+    /// Daily bars over the longest history the provider gives (for context, comparison, backtests).
+    func dailyBars(_ inst: Instrument) async throws -> [Bar] {
+        try await bars(for: inst, interval: .d1)
+    }
+
+    /// Value of each holding at the live price (nil without a quote).
+    func holdingValues() -> [String: Double] {
+        guard case .success(let ps) = positions else { return [:] }
+        var out: [String: Double] = [:]
+        for p in ps where p.quantity > 0 { out[p.id] = p.marketValue(quotes[p.id]?.price) ?? p.costBasis }
+        return out
     }
 
     func supportedIntervals(for inst: Instrument) -> [BarInterval] {
@@ -149,16 +168,30 @@ final class AppModel {
         }
     }
 
-    func refreshQuotes() async {
+    /// Seconds between quote polls for a provider; nil = only when asked (⌘R).
+    func pollSeconds(_ pid: String, _ p: any MarketDataProvider) -> Double? {
+        let minimum = Double(p.capabilities.minPollSeconds)
+        if let s = config(pid)?.values["pollSeconds"], let v = Double(s) { return v <= 0 ? nil : max(v, minimum) }
+        return max(Double(data.refreshSeconds), minimum)
+    }
+
+    func refreshQuotes(force: Bool = false) async {
         var symbols = Set(allItems.map(\.instrument))
         for t in data.transactions { symbols.insert(t.instrument) }
         let byProvider = Dictionary(grouping: symbols, by: \.providerID)
+        let now = Date.now
         await withTaskGroup(of: (String, [Instrument], Result<[Quote], Error>).self) { group in
             for (pid, insts) in byProvider {
                 guard let p = try? provider(pid) else {
                     quoteErrors[pid] = "Provider not configured"
                     continue
                 }
+                if let until = pausedUntil[pid], until > now { continue }
+                if !force {
+                    guard let every = pollSeconds(pid, p) else { continue }
+                    if let last = lastPoll[pid], now.timeIntervalSince(last) < every - 1 { continue }
+                }
+                lastPoll[pid] = now
                 group.addTask { (pid, insts, await Result(asyncCatching: { try await p.quotes(for: insts.map(\.symbol)) })) }
             }
             for await (pid, insts, result) in group {
@@ -173,7 +206,20 @@ final class AppModel {
                         }
                     }
                 case .failure(let e):
-                    quoteErrors[pid] = e.localizedDescription
+                    var msg = e.localizedDescription
+                    switch e as? ProviderError {
+                    case .quotaExceeded:
+                        // Allowances reset at midnight UTC (EODHD); try again a few minutes after.
+                        let midnight = Calendar.utcGregorian.startOfDay(for: now).addingTimeInterval(86_400 + 300)
+                        pausedUntil[pid] = midnight
+                        msg += " Quotes paused until \(midnight.formatted(date: .omitted, time: .shortened))."
+                    case .rateLimited(let r):
+                        let until = now.addingTimeInterval(Double(r ?? 300))
+                        pausedUntil[pid] = until
+                        msg += " Paused until \(until.formatted(date: .omitted, time: .shortened))."
+                    default: break
+                    }
+                    quoteErrors[pid] = msg
                 }
             }
         }

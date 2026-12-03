@@ -7,6 +7,7 @@ import SwiftUI
 struct ShareWatchingApp: App {
     @State private var model = AppModel()
     @NSApplicationDelegateAdaptor(AppDelegate.self) private var delegate
+    @AppStorage("showContext") private var showContext = false
 
     var body: some Scene {
         Window("Share Watching", id: "main") {
@@ -20,8 +21,12 @@ struct ShareWatchingApp: App {
                 Button("Add Symbol…") { model.showSearch = true }
                     .keyboardShortcut("k", modifiers: .command)
             }
+            CommandGroup(after: .sidebar) {
+                Toggle("Show Context", isOn: $showContext)
+                    .keyboardShortcut("i", modifiers: [.command, .option])
+            }
             CommandMenu("Market") {
-                Button("Refresh Quotes") { Task { await model.refreshQuotes() } }
+                Button("Refresh Quotes") { Task { await model.refreshQuotes(force: true) } }
                     .keyboardShortcut("r", modifiers: .command)
                 Button("Show Portfolio") { model.selection = .portfolio }
                     .keyboardShortcut("p", modifiers: [.command, .shift])

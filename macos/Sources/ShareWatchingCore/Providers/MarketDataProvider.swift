@@ -61,6 +61,8 @@ public enum ProviderError: LocalizedError, Sendable {
     case rateLimited(retryAfter: Int?)
     case unknownSymbol(String)
     case badResponse(String)
+    /// The plan's request allowance is used up (HTTP 402), usually until the next day.
+    case quotaExceeded(String)
 
     public var errorDescription: String? {
         switch self {
@@ -68,6 +70,7 @@ public enum ProviderError: LocalizedError, Sendable {
         case .unsupported(let what): "Not supported by this provider: \(what)"
         case .http(let s, let m): "HTTP \(s): \(m)"
         case .unauthorized: "The provider refused the key (401/403)."
+        case .quotaExceeded(let m): "Request limit of your plan reached" + (m.isEmpty ? "" : ": \(m)")
         case .rateLimited(let r): "Rate limited" + (r.map { ", retry after \($0) s" } ?? "")
         case .unknownSymbol(let s): "Unknown symbol \(s)"
         case .badResponse(let m): "Unexpected response: \(m)"

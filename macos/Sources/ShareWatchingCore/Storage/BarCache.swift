@@ -93,10 +93,16 @@ public actor BarCache {
             store(k, have)
             noteBackfill(k, from: range.start, now: now)  // the provider gave what it has
         } else if let last = have.last, last.time < range.end {
-            let fresh = try await provider.resolvedBars(for: symbol, interval: interval,
-                                                        range: DateInterval(start: last.time, end: range.end))
-            have = Self.merge(have, fresh)
-            store(k, have)
+            do {
+                let fresh = try await provider.resolvedBars(for: symbol, interval: interval,
+                                                            range: DateInterval(start: last.time, end: range.end))
+                have = Self.merge(have, fresh)
+                store(k, have)
+            } catch is CancellationError {
+                throw CancellationError()
+            } catch {
+                // Offline or out of requests: the cached bars are still worth showing.
+            }
         }
         return have.filter { $0.time >= range.start && $0.time <= range.end }
     }

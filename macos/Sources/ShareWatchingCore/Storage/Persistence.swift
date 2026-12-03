@@ -50,6 +50,12 @@ public struct AppData: Codable, Sendable {
     public var alertEvents: [AlertEvent] = []
     /// Keep running in the menu bar after the window closes, so alerts keep being checked.
     public var keepRunningForAlerts = true
+    /// Rebalancing targets in percent, by Instrument.id.
+    public var targets: [String: Double] = [:]
+    /// Skip rebalancing buys smaller than this (each order costs commission).
+    public var rebalanceMinOrder: Double = 250
+    /// Instrument ids last shown on the comparison chart.
+    public var compareIDs: [String] = []
 
     public static var initial: AppData {
         let demo = ProviderConfiguration(id: "demo", kind: ProviderRegistry.demo, name: "Demo (synthetic)")
@@ -81,6 +87,9 @@ extension AppData {
         alerts = (try? c.decodeIfPresent([AlertRule].self, forKey: .alerts)) ?? []
         alertEvents = (try? c.decodeIfPresent([AlertEvent].self, forKey: .alertEvents)) ?? []
         keepRunningForAlerts = try c.decodeIfPresent(Bool.self, forKey: .keepRunningForAlerts) ?? true
+        targets = (try? c.decodeIfPresent([String: Double].self, forKey: .targets)) ?? [:]
+        rebalanceMinOrder = try c.decodeIfPresent(Double.self, forKey: .rebalanceMinOrder) ?? 250
+        compareIDs = (try? c.decodeIfPresent([String].self, forKey: .compareIDs)) ?? []
     }
 
     public func costInfo(for inst: Instrument) -> InstrumentCostInfo { costInfo[inst.id] ?? InstrumentCostInfo() }

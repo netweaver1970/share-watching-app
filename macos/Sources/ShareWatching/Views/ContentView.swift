@@ -26,6 +26,12 @@ struct ContentView: View {
                 TaxView()
             case .alerts:
                 AlertsView()
+            case .rebalance:
+                RebalanceView()
+            case .compare:
+                CompareView()
+            case .backtest:
+                BacktestView()
             case nil:
                 ContentUnavailableView("Pick a symbol", systemImage: "chart.xyaxis.line",
                                        description: Text("Or press ⌘K to add one."))
@@ -72,6 +78,9 @@ struct SidebarView: View {
                 }
                 .badge(model.data.alertEvents.filter { Date.now.timeIntervalSince($0.date) < 86_400 }.count)
                 .tag(SidebarItem.alerts)
+                Label("Rebalance", systemImage: "scalemass").tag(SidebarItem.rebalance)
+                Label("Compare", systemImage: "chart.line.uptrend.xyaxis").tag(SidebarItem.compare)
+                Label("Backtest", systemImage: "clock.arrow.circlepath").tag(SidebarItem.backtest)
             }
             ForEach($model.data.watchlists) { $list in
                 Section {
@@ -143,6 +152,7 @@ struct StatusBar: View {
                 Label("\(model.config(pid)?.name ?? pid): \(err)", systemImage: "exclamationmark.triangle")
                     .foregroundStyle(.orange).lineLimit(2)
             }
+            TradingBadge()
             if let t = model.lastRefresh {
                 Text("Quotes updated \(t.formatted(date: .omitted, time: .standard))").foregroundStyle(.secondary)
             }

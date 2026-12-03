@@ -22,6 +22,10 @@ public enum HTTP {
         case 401, 403: throw ProviderError.unauthorized
         case 404: throw ProviderError.unknownSymbol(url.lastPathComponent)
         case 429: throw ProviderError.rateLimited(retryAfter: nil)
+        case 402:
+            var msg = String(decoding: data.prefix(300), as: UTF8.self)
+            for s in redact where !s.isEmpty { msg = msg.replacingOccurrences(of: s, with: "<redacted>") }
+            throw ProviderError.quotaExceeded(msg.trimmingCharacters(in: .whitespacesAndNewlines))
         default:
             var msg = String(decoding: data.prefix(300), as: UTF8.self)
             for s in redact where !s.isEmpty { msg = msg.replacingOccurrences(of: s, with: "<redacted>") }

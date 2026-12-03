@@ -485,3 +485,143 @@ final class FakeHTTP: @unchecked Sendable {
         #expect(files.contains { $0.hasPrefix("data.unreadable-") })
     }
 }
+
+@Suite struct TradingWindowTests {
+    func utc(_ s: String) -> Date { ISO8601DateFormatter().date(from: s)! }
+
+    @Test func winterOverlapIs1530To1730Brussels() {
+        let st = TradingWindow.status(at: utc("2026-12-03T15:00:00Z"))  // Thursday, 16:00 Brussels
+        #expect(st.phase == .overlap)
+        #expect(st.until == utc("2026-12-03T16:30:00Z"))
+        #expect(st.todayOverlap?.start == utc("2026-12-03T14:30:00Z"))
+    }
+
+    @Test func usDaylightSavingWeeksStartAnHourEarlier() {
+        // 10 March 2026: New York already on summer time, Brussels not yet → overlap from 14:30 Brussels.
+        let o = TradingWindow.overlap(onBrusselsDayOf: utc("2026-03-10T12:00:00Z"))
+        #expect(o?.start == utc("2026-03-10T13:30:00Z") && o?.end == utc("2026-03-10T16:30:00Z"))
+    }
+
+    @Test func weekendIsClosedUntilMonday() {
+        let st = TradingWindow.status(at: utc("2026-12-05T12:00:00Z"))  // Saturday
+        #expect(st.phase == .closed)
+        #expect(st.nextOverlap == utc("2026-12-07T14:30:00Z"))
+        let morning = TradingWindow.status(at: utc("2026-12-07T09:00:00Z"))  // Monday 10:00 Brussels
+        #expect(morning.phase == .europe && morning.nextOverlap == utc("2026-12-07T14:30:00Z"))
+    }
+}
+
+@Suite struct ContextTests {
+    func bars(_ closes: [Double]) -> [Bar] {
+        closes.enumerated().map { i, c in
+            Bar(time: Date(timeIntervalSince1970: Double(i) * 86_400), open: c, high: c, low: c, close: c)
+        }
+    }
+
+    @Test func drawdownsAreFoundAndRecovered() {
+        let d = ContextAnalysis.drawdowns(bars([100, 110, 90, 80, 95, 111, 100, 105]), threshold: 10)
+        #expect(d.count == 1)
+        #expect(abs(d[0].depth - (80.0 / 110 - 1) * 100) < 1e-9)
+        #expect(d[0].daysDown == 2 && d[0].daysToRecover == 2)
+        let open = ContextAnalysis.drawdowns(bars([100, 120, 90, 95]), threshold: 10)
+        #expect(open.count == 1 && open[0].recoveryDate == nil)
+    }
+
+    @Test func contextNumbers() {
+        let b = bars(Array(repeating: 100.0, count: 250) + [120, 108])
+        let c = ContextAnalysis.context(b, now: b.last!.time)!
+        #expect(abs(c.fromHigh52 - -10) < 1e-9)
+        #expect(abs(c.currentDrawdown - -10) < 1e-9)
+        #expect(c.sma200 != nil)
+    }
+}
+
+@Suite struct ComparisonTests {
+    @Test func rebasesAndCompares() {
+        let start = Date(timeIntervalSince1970: 0)
+        func series(_ f: (Int) -> Double) -> [Bar] {
+            (0..<400).map { i in let c = f(i); return Bar(time: start.addingTimeInterval(Double(i) * 86_400), open: c, high: c, low: c, close: c) }
+        }
+        let a = series { 50 * pow(1.001, Double($0)) * (1 + 0.01 * sin(Double($0))) }
+        let b = series { 20 * pow(1.001, Double($0)) * (1 + 0.01 * sin(Double($0))) }
+        let s = Comparison.commonStart([a, b], from: start.addingTimeInterval(10 * 86_400))!
+        let na = Comparison.normalized(a, start: s), nb = Comparison.normalized(b, start: s)
+        #expect(na.first?.value == 100 && abs(na.last!.value - nb.last!.value) < 1e-9)
+        let st = Comparison.stats(nb, reference: na)!
+        #expect(abs(st.correlation! - 1) < 1e-9 && abs(st.differenceToReference!) < 1e-9)
+        #expect(st.annualReturn != nil && st.volatility != nil)
+    }
+}
+
+@Suite struct RebalanceTests {
+    func buys(_ lines: [RebalanceLine]) -> [String: Double] {
+        Dictionary(uniqueKeysWithValues: lines.map { ($0.id, ($0.buy * 100).rounded() / 100) })
+    }
+
+    @Test func cashGoesToTheUnderweightFirst() {
+        let h = [RebalanceHolding(id: "A", value: 600, target: 50), RebalanceHolding(id: "B", value: 200, target: 50)]
+        #expect(buys(Rebalancer.plan(h, cash: 200)) == ["A": 0, "B": 200])
+        #expect(buys(Rebalancer.plan(h, cash: 600)) == ["A": 100, "B": 500])
+        let l = Rebalancer.plan(h, cash: 600)
+        #expect(abs(l[0].weightAfter - 50) < 1e-6 && abs(l[0].weight - 75) < 1e-6)
+    }
+
+    @Test func smallOrdersAreDropped() {
+        let h = [RebalanceHolding(id: "A", value: 500, target: 50), RebalanceHolding(id: "B", value: 480, target: 50)]
+        #expect(buys(Rebalancer.plan(h, cash: 100)) == ["A": 40, "B": 60])
+        #expect(buys(Rebalancer.plan(h, cash: 100, minOrder: 50)) == ["A": 0, "B": 100])
+    }
+
+    @Test func newHoldingWithZeroValue() {
+        let h = [RebalanceHolding(id: "SPYL", value: 10_000, target: 50), RebalanceHolding(id: "XDEW", value: 0, target: 50)]
+        #expect(buys(Rebalancer.plan(h, cash: 1_000)) == ["SPYL": 0, "XDEW": 1_000])
+    }
+}
+
+@Suite struct BacktestTests {
+    let zero = BrokerTariff(name: "Zero", venues: [.other: [CommissionTier(upTo: nil)]], fxFeePercent: 0)
+    func flat(_ days: Int, price: (Int) -> Double = { _ in 10 }) -> [Bar] {
+        let start = ISO8601DateFormatter().date(from: "2025-01-01T00:00:00Z")!
+        return (0..<days).map { i in let c = price(i); return Bar(time: start.addingTimeInterval(Double(i) * 86_400), open: c, high: c, low: c, close: c) }
+    }
+    func plan(_ bars: [Bar], whole: Bool = false) -> BacktestPlan {
+        BacktestPlan(monthly: 100, start: bars.first!.time, end: bars.last!.time, symbol: "X", currency: "EUR",
+                     tariff: zero, info: InstrumentCostInfo(tob: .eea, spreadPercent: 0), wholeUnits: whole)
+    }
+
+    @Test func moneyIsConserved() {
+        let b = flat(365)
+        for s: BuyStrategy in [.lumpSum, .periodic(months: 1), .periodic(months: 3), .belowAverage(days: 50), .dip(percent: 5, days: 252)] {
+            let r = Backtester.run(s, plan: plan(b), bars: b)!
+            #expect(r.contributed == 1_200, "\(s.name)")
+            #expect(abs(r.units * 10 + r.cash + r.costs - 1_200) < 1e-6, "\(s.name)")
+        }
+        let monthly = Backtester.run(.periodic(months: 1), plan: plan(b), bars: b)!
+        #expect(monthly.orders == 12)
+        // TOB 0.12% is the only cost here.
+        #expect(abs(monthly.costs - 1_200 * 0.0012 / 1.0012) < 0.01)
+        let quarterly = Backtester.run(.periodic(months: 3), plan: plan(b), bars: b)!
+        #expect(quarterly.orders == 4)
+    }
+
+    @Test func wholeUnitsLeaveCash() {
+        let b = flat(365, price: { _ in 30 })
+        let r = Backtester.run(.periodic(months: 1), plan: plan(b, whole: true), bars: b)!
+        #expect(r.units == r.units.rounded() && r.cash > 0 && r.cash < 30 * 2)
+    }
+
+    @Test func rulesWaitForTheirSignal() {
+        // Falls 20% halfway: the dip rule buys only then, with all the cash collected so far.
+        let b = flat(365, price: { $0 < 180 ? 10 : 8 })
+        let r = Backtester.run(.dip(percent: 10, days: 252), plan: plan(b), bars: b)!
+        #expect(r.orders >= 2 && r.units > 1_200 / 10)
+        let lump = Backtester.run(.lumpSum, plan: plan(b), bars: b)!
+        #expect(lump.finalValue < r.finalValue)
+    }
+
+    @Test func xirr() {
+        let t0 = Date(timeIntervalSince1970: 0)
+        let r = Backtester.xirr([(t0, -100), (t0.addingTimeInterval(365.25 * 86_400), 110)])!
+        #expect(abs(r - 0.10) < 1e-6)
+    }
+}

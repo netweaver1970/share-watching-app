@@ -175,6 +175,21 @@ struct ProviderEditor: View {
                 }
             }
 
+            Section("Quotes") {
+                let minimum = (try? model.provider(config.id))?.capabilities.minPollSeconds ?? 30
+                Picker("Refresh quotes", selection: Binding(
+                    get: { config.values["pollSeconds"].flatMap(Int.init) ?? -1 },
+                    set: { config.values["pollSeconds"] = $0 < 0 ? nil : String($0) })) {
+                    Text("Default (every \(max(model.data.refreshSeconds, minimum)) s)").tag(-1)
+                    ForEach([60, 300, 900, 1_800, 3_600].filter { $0 >= minimum }, id: \.self) { s in
+                        Text(s < 60 ? "Every \(s) s" : "Every \(s / 60) min").tag(s)
+                    }
+                    Text("Only with ⌘R").tag(0)
+                }
+                Text("Every refresh costs requests from your plan. EODHD's free plan allows 20 a day: choose \"Only with ⌘R\" there. When the limit is reached, quotes pause until the next day by themselves.")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
+
             if config.http != nil { CustomHTTPEditor(profile: Binding($config.http)!, extraFields: $config.extraFields) }
             if config.command != nil { CommandEditor(profile: Binding($config.command)!) }
         }

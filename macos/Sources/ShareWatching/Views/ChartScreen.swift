@@ -37,6 +37,7 @@ struct ChartScreen: View {
     @State private var loading = false
     @State private var error: String?
     @State private var hover: Int?
+    @AppStorage("showContext") private var showContext = false
     @State private var scrollX = 0
     @State private var visible = 150
     @State private var zoomBase: Int?
@@ -67,6 +68,9 @@ struct ChartScreen: View {
                         }
                         .onEnded { _ in zoomBase = nil })
             }
+        }
+        .inspector(isPresented: $showContext) {
+            ContextPanel(instrument: instrument).inspectorColumnWidth(min: 260, ideal: 300, max: 400)
         }
         .toolbar { toolbar }
         .task(id: LoadKey(instrument: instrument.id, interval: settings.interval)) { await load() }
@@ -205,6 +209,8 @@ struct ChartScreen: View {
                 model.editingAlert = AlertRule(instrument: instrument, condition: .priceBelow((p * 0.95).rounded()))
             } label: { Label("Add alert", systemImage: "bell.badge") }
                 .help("Get a notification when a price or indicator condition is met")
+            Button { showContext.toggle() } label: { Label("Context", systemImage: "sidebar.right") }
+                .help("52-week range, 200-day average and past drawdowns")
         }
     }
 

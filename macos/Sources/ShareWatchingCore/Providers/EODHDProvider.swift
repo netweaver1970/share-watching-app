@@ -10,7 +10,7 @@ public struct EODHDProvider: MarketDataProvider {
     let fetch: HTTPFetcher
 
     public var capabilities: ProviderCapabilities {
-        ProviderCapabilities(intervals: [.m1, .m5, .h1, .d1, .w1, .mn1], minPollSeconds: 60)
+        ProviderCapabilities(intervals: [.m1, .m5, .h1, .d1, .w1, .mn1], minPollSeconds: 300)  // quotes are delayed 15–20 min anyway, and every poll costs requests
     }
 
     public init(id: String, settings: ProviderSettings, fetch: @escaping HTTPFetcher = HTTP.live) throws {
