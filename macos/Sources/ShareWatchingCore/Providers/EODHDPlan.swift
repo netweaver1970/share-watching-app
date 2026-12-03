@@ -17,6 +17,8 @@ public struct PlanFeatures: Codable, Hashable, Sendable {
     public var subscription: String?
     public var realtime: Availability = .unknown
     public var intraday: Availability = .unknown
+    /// Fundamentals (what a fund holds): from the plan's data feeds, or a refusal.
+    public var fundamentals: Availability = .unknown
     public var realtimeNote = ""
     public var intradayNote = ""
     /// The account listed its data feeds: intraday is then taken from that list.
@@ -33,6 +35,7 @@ public struct PlanFeatures: Codable, Hashable, Sendable {
         subscription = try c.decodeIfPresent(String.self, forKey: .subscription)
         realtime = (try? c.decodeIfPresent(Availability.self, forKey: .realtime)) ?? .unknown
         intraday = (try? c.decodeIfPresent(Availability.self, forKey: .intraday)) ?? .unknown
+        fundamentals = (try? c.decodeIfPresent(Availability.self, forKey: .fundamentals)) ?? .unknown
         realtimeNote = try c.decodeIfPresent(String.self, forKey: .realtimeNote) ?? ""
         intradayNote = try c.decodeIfPresent(String.self, forKey: .intradayNote) ?? ""
         feedsKnown = try c.decodeIfPresent(Bool.self, forKey: .feedsKnown) ?? false
@@ -42,7 +45,7 @@ public struct PlanFeatures: Codable, Hashable, Sendable {
 
     /// Values handed to the provider, so its capabilities follow the plan.
     public var providerValues: [String: String] {
-        ["plan.intraday": intraday.rawValue, "plan.realtime": realtime.rawValue]
+        ["plan.intraday": intraday.rawValue, "plan.realtime": realtime.rawValue, "plan.fundamentals": fundamentals.rawValue]
     }
 }
 
@@ -59,6 +62,7 @@ public enum EODHDPlan {
         let feeds = list.joined(separator: " ").lowercased()
         f.feedsKnown = !feeds.isEmpty
         guard f.feedsKnown else { return }
+        f.fundamentals = ["fundamental", "all-in-one", "all in one"].contains { feeds.contains($0) } ? .yes : .no
         let has = ["intraday", "all world", "all-in-one", "all in one"].contains { feeds.contains($0) }
         f.intraday = has ? .yes : .no
         f.intradayNote = has ? "Your plan (\(f.subscription ?? "?")) lists intraday data."

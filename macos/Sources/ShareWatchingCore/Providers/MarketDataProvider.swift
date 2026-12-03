@@ -104,6 +104,10 @@ public protocol MarketDataProvider: Sendable {
     func splits(for symbol: String, from: Date) async throws -> [StockSplit]
     /// The instrument's ISIN, for brokers that find instruments by it. Default: not supported.
     func isin(for instrument: Instrument) async throws -> String?
+    /// Whether it can say what a fund holds (shares, bonds, cash); asked before `fundAllocation`.
+    var offersFundAllocation: Bool { get }
+    /// What a fund holds, by asset class; nil when the provider has nothing for this instrument.
+    func fundAllocation(for instrument: Instrument) async throws -> FundAllocation?
 }
 
 public struct StockSplit: Codable, Hashable, Sendable {
@@ -125,6 +129,8 @@ public extension MarketDataProvider {
     func splits(for symbol: String, from: Date) async throws -> [StockSplit] { throw ProviderError.unsupported("splits") }
 
     func isin(for instrument: Instrument) async throws -> String? { throw ProviderError.unsupported("ISIN lookup") }
+    var offersFundAllocation: Bool { false }
+    func fundAllocation(for instrument: Instrument) async throws -> FundAllocation? { throw ProviderError.unsupported("fund allocations") }
 
     func testConnection() async throws -> String {
         let q = try await quotes(for: ["AAPL"])

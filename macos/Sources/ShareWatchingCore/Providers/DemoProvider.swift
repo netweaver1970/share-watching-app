@@ -17,6 +17,14 @@ public struct DemoProvider: MarketDataProvider {
         ("DEMO-FX", "Synthetic EUR/USD", 1.08), ("DEMO-COIN", "Synthetic Coin", 64_000),
     ]
 
+    /// Synthetic too: the demo fund is mostly shares with some cash, the rest are companies.
+    public var offersFundAllocation: Bool { true }
+    public func fundAllocation(for instrument: Instrument) async throws -> FundAllocation? {
+        guard Self.universe.contains(where: { $0.0 == instrument.symbol }) else { return nil }
+        let mix = instrument.symbol == "DEMO-ETF" ? AssetMix(shares: 96, bonds: 1, cash: 3) : .only(.shares)
+        return FundAllocation(mix: mix, other: 0, source: displayName, date: .now)
+    }
+
     public func search(_ query: String) async throws -> [Instrument] {
         let q = query.lowercased()
         return Self.universe

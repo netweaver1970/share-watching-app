@@ -129,6 +129,8 @@ public struct AppData: Codable, Sendable {
     /// Your own split of an instrument over shares, bonds, gold and cash, by Instrument.id
     /// (instruments without one use the split guessed from their name and type).
     public var assetMix: [String: AssetMix] = [:]
+    /// What the data provider said each fund holds, by Instrument.id.
+    public var fundAllocations: [String: FundAllocation] = [:]
 
     public static var initial: AppData {
         let demo = ProviderConfiguration(id: "demo", kind: ProviderRegistry.demo, name: "Demo (synthetic)")
@@ -217,6 +219,7 @@ extension AppData {
         taxStartValues = (try? c.decodeIfPresent([String: Lossy<TaxStartValue>].self, forKey: .taxStartValues))?.compactMapValues(\.value) ?? [:]
         allocation = (try? c.decodeIfPresent([Lossy<AllocationGroup>].self, forKey: .allocation))?.compactMap(\.value) ?? []
         assetMix = (try? c.decodeIfPresent([String: Lossy<AssetMix>].self, forKey: .assetMix))?.compactMapValues(\.value) ?? [:]
+        fundAllocations = (try? c.decodeIfPresent([String: Lossy<FundAllocation>].self, forKey: .fundAllocations))?.compactMapValues(\.value) ?? [:]
     }
 
     /// The chart setup a symbol is shown with: its own, or the general one.

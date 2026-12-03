@@ -129,4 +129,42 @@ import Testing
         z.set(.cash, to: 0)
         #expect(z == AssetMix(shares: 100))
     }
+
+    @Test func eodhdFundAllocation() async throws {
+        let http = FakeHTTP()
+        http.answers = [("fundamentals/VWCE.XETRA", 200, #"{"General":{"Type":"ETF"},"ETF_Data":{"Asset_Allocation":{"Stock US":{"Long_%":"62.1","Short_%":"0","Net_Assets_%":"62.1"},"Stock non-US":{"Long_%":36.4,"Short_%":0,"Net_Assets_%":36.4},"Bond":{"Net_Assets_%":0.2},"Cash":{"Long_%":1.5,"Short_%":0.3,"Net_Assets_%":1.2},"Other":{"Net_Assets_%":0.1},"NotClassified":{"Net_Assets_%":"NA"}}}}"#),
+                        ("fundamentals/AAPL.US", 200, #"{"General":{"Type":"Common Stock"}}"#),
+                        ("fundamentals/4GLD.XETRA", 200, #"{"General":{"Type":"ETC"},"ETF_Data":{}}"#),
+                        ("fundamentals/X.XETRA", 403, "Forbidden")]
+        let p = try EODHDProvider(id: "e", settings: ProviderSettings(values: ["apiKey": "k"]), fetch: http.fetcher)
+        let i = { (s: String) in Instrument(symbol: s, providerID: "e") }
+        let f = try #require(try await p.fundAllocation(for: i("VWCE.XETRA")))
+        #expect(abs(f.mix.shares - 98.5) < 1e-9 && abs(f.mix.bonds - 0.2) < 1e-9 && abs(f.mix.cash - 1.2) < 1e-9)
+        #expect(abs(f.other - 0.1) < 1e-9 && f.usable && f.source == "EODHD")
+        #expect(http.requests[0].url!.absoluteString.contains("filter=General,ETF_Data"))
+        #expect(try await p.fundAllocation(for: i("AAPL.US"))?.mix == .only(.shares))
+        #expect(try await p.fundAllocation(for: i("4GLD.XETRA")) == nil)
+        do { _ = try await p.fundAllocation(for: i("X.XETRA")); Issue.record("expected a refusal") }
+        catch ProviderError.notInPlan {} catch { Issue.record("wrong error \(error)") }
+        // A plan known to have no fundamentals isn't asked at all.
+        let none = try EODHDProvider(id: "e", settings: ProviderSettings(values: ["apiKey": "k", "plan.fundamentals": "no"]), fetch: http.fetcher)
+        #expect(!none.offersFundAllocation)
+    }
+
+    @Test func planFeedsSayWhetherFundamentalsAreIn() {
+        var f = PlanFeatures(keyHash: "x")
+        EODHDPlan.applyAccount(["availableDataFeeds": ["EOD Historical Data", "Intraday Data"]], to: &f)
+        #expect(f.fundamentals == .no && f.providerValues["plan.fundamentals"] == "no")
+        EODHDPlan.applyAccount(["availableDataFeeds": ["Fundamentals Data Feed"]], to: &f)
+        #expect(f.fundamentals == .yes)
+        EODHDPlan.applyAccount(["availableDataFeeds": ["All-In-One"]], to: &f)
+        #expect(f.fundamentals == .yes)
+    }
+
+    @Test func mostlyOtherIsNotUsed() {
+        let f = FundAllocation.from(["Other": 80, "Stock US": 20], source: "X", date: .now)!
+        #expect(!f.usable)
+        #expect(FundAllocation.from([:], source: "X", date: .now) == nil)
+        #expect(FundAllocation.from(["Cash": -5, "Stock US": 105], source: "X", date: .now)?.mix == AssetMix(shares: 105))
+    }
 }

@@ -11,6 +11,7 @@ public struct EODHDProvider: MarketDataProvider {
     /// What the plan was found to allow (see EODHDPlan): intraday prices, real-time streaming.
     let intraday: Availability
     let realtime: Availability
+    let fundamentals: Availability
 
     public static let intradayIntervals: Set<BarInterval> = [.m1, .m5, .h1]
 
@@ -30,6 +31,7 @@ public struct EODHDProvider: MarketDataProvider {
         self.fetch = fetch ?? EODHDPlanner.shared(key: key).fetcher
         self.intraday = settings["plan.intraday"].flatMap(Availability.init(rawValue:)) ?? .unknown
         self.realtime = settings["plan.realtime"].flatMap(Availability.init(rawValue:)) ?? .unknown
+        self.fundamentals = settings["plan.fundamentals"].flatMap(Availability.init(rawValue:)) ?? .unknown
     }
 
     func url(_ path: String, _ query: [String: String] = [:]) -> URL {
@@ -62,6 +64,37 @@ public struct EODHDProvider: MarketDataProvider {
         let exchange = parts.count > 1 ? parts[1] : nil
         let rows = try await get("search/\(code)", ["limit": "50"]) as? [[String: Any]] ?? []
         return Self.isin(in: rows, code: code, exchange: exchange)
+    }
+
+    /// Fundamentals cost 10 calls and are in the Fundamentals and All-In-One plans only.
+    public var offersFundAllocation: Bool { fundamentals != .no }
+
+    /// The fund's asset allocation from its fundamentals (one request, 10 API calls).
+    public func fundAllocation(for instrument: Instrument) async throws -> FundAllocation? {
+        guard fundamentals != .no else { throw ProviderError.notInPlan("fundamentals (what a fund holds)") }
+        let o: Any
+        do {
+            o = try await get("fundamentals/\(instrument.symbol)", ["filter": "General,ETF_Data"])
+        } catch ProviderError.unauthorized {
+            // The key works for prices, so a refusal here is the plan.
+            throw ProviderError.notInPlan("fundamentals (what a fund holds)")
+        }
+        return Self.fundAllocation(o, date: .now)
+    }
+
+    /// Reads General and ETF_Data (or a whole fundamentals answer). A company's shares are all
+    /// shares; a fund without an asset allocation gives nil.
+    static func fundAllocation(_ o: Any, date: Date) -> FundAllocation? {
+        guard let d = o as? [String: Any] else { return nil }
+        let general = d["General"] as? [String: Any]
+        let type = (general.flatMap { JSONPath.string($0["Type"]) } ?? "").lowercased()
+        if type.contains("stock") { return FundAllocation(mix: .only(.shares), other: 0, source: "EODHD", date: date) }
+        let etf = d["ETF_Data"] as? [String: Any] ?? (d["Asset_Allocation"] != nil ? d : nil)
+        guard let alloc = etf?["Asset_Allocation"] as? [String: Any] else { return nil }
+        return FundAllocation.from(alloc.compactMapValues { v -> Double? in
+            guard let e = v as? [String: Any] else { return JSONPath.double(v) }
+            return JSONPath.double(e["Net_Assets_%"]) ?? JSONPath.double(e["Long_%"])
+        }, source: "EODHD", date: date)
     }
 
     /// The ISIN of the row for this code (and exchange, when the symbol has one).

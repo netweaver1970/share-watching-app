@@ -24,8 +24,56 @@ extension AppModel {
         return (total, missing.sorted())
     }
 
-    /// Your split of an instrument, or the one guessed from its name and type.
-    func assetMix(_ inst: Instrument) -> AssetMix { data.assetMix[inst.id] ?? .guess(inst) }
+    enum MixSource { case yours, provider(FundAllocation), guessed }
+
+    /// Where an instrument's split comes from: your own, the data provider's, or the name guess.
+    func mixSource(_ inst: Instrument) -> MixSource {
+        if data.assetMix[inst.id] != nil { return .yours }
+        if let f = data.fundAllocations[inst.id], f.usable { return .provider(f) }
+        return .guessed
+    }
+
+    /// Your split of an instrument, else the data provider's, else the one guessed from its name and type.
+    func assetMix(_ inst: Instrument) -> AssetMix {
+        switch mixSource(inst) {
+        case .yours: data.assetMix[inst.id]!
+        case .provider(let f): f.mix
+        case .guessed: .guess(inst)
+        }
+    }
+
+    /// Held instruments whose data provider can say what they hold (cash and your own splits left out).
+    var askableForMix: [Instrument] {
+        heldInstruments.map(\.0).filter { inst in
+            !inst.isCash && (try? provider(inst.providerID))?.offersFundAllocation == true
+        }
+    }
+
+    /// Asks the data provider what each held fund holds, once per instrument (or again with
+    /// `again`). Answers are kept; your own splits stay ahead of them.
+    func askProviderForMixes(again: Bool = false) async -> (asked: Int, found: Int, errors: [String]) {
+        var asked = 0, found = 0, errors: [String] = []
+        for inst in askableForMix where again || data.fundAllocations[inst.id] == nil {
+            guard let p = try? provider(inst.providerID), p.offersFundAllocation else { continue }
+            asked += 1
+            do {
+                if let f = try await p.fundAllocation(for: inst) {
+                    data.fundAllocations[inst.id] = f
+                    found += 1
+                } else {
+                    errors.append("\(inst.symbol): \(p.displayName) has no split for it")
+                }
+            } catch ProviderError.notInPlan(let what) {
+                learnPlan(inst.providerID) { $0.fundamentals = .no }
+                errors.append("\(p.displayName): your plan doesn't include \(what)")
+                break
+            } catch {
+                errors.append("\(inst.symbol): \(error.localizedDescription)")
+                if case ProviderError.quotaExceeded = error { break }
+            }
+        }
+        return (asked, found, errors)
+    }
 
     /// Money held elsewhere (from the allocation groups) with what it is.
     var elsewhere: [(AssetClass, Double)] { data.allocation.map { ($0.outsideClass, $0.outside) } }

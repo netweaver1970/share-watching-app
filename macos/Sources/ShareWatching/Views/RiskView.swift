@@ -8,6 +8,8 @@ import SwiftUI
 
 struct RiskView: View {
     @Environment(AppModel.self) private var model
+    @State private var asking = false
+    @State private var askResult: String?
 
     var body: some View {
         let all = model.assetBreakdown
@@ -18,9 +20,14 @@ struct RiskView: View {
             VStack(alignment: .leading, spacing: 14) {
                 summary(all)
                 Divider()
-                Text("What each holding holds").font(.headline)
-                Text("Guessed from the name and type (a gold ETC is gold, a bond ETF bonds, \"60% Equity\" 60/40); correct a holding by typing its own split.")
+                HStack(alignment: .firstTextBaseline) {
+                    Text("What each holding holds").font(.headline)
+                    Spacer()
+                    askButton
+                }
+                Text("From your data provider where it knows the fund, else guessed from the name and type (a gold ETC is gold, a bond ETF bonds, \"60% Equity\" 60/40). Type a split to make it your own.")
                     .font(.caption).foregroundStyle(.secondary)
+                if let askResult { Text(askResult).font(.caption).foregroundStyle(.secondary).textSelection(.enabled) }
                 holdingsGrid(held, cash: balances.hasAccount ? cash.total : nil)
                 if balances.hasAccount && !cash.missing.isEmpty {
                     Text("Cash in \(cash.missing.joined(separator: ", ")) is left out: no exchange rate to \(model.data.baseCurrency) yet.")
@@ -81,6 +88,25 @@ struct RiskView: View {
         }
     }
 
+    /// Asks the data provider what the held funds hold (only offered when one can say).
+    @ViewBuilder var askButton: some View {
+        let askable = model.askableForMix
+        if !askable.isEmpty {
+            let missing = askable.filter { model.data.fundAllocations[$0.id] == nil }.count
+            let names = Set(askable.compactMap { (try? model.provider($0.providerID))?.displayName }).sorted().joined(separator: ", ")
+            Button(asking ? "Asking \(names)…" : missing > 0 ? "Ask \(names) (\(missing))" : "Ask \(names) Again") {
+                asking = true
+                Task {
+                    let r = await model.askProviderForMixes(again: missing == 0)
+                    asking = false
+                    askResult = "Asked \(r.asked), got \(r.found)." + (r.errors.isEmpty ? "" : " " + r.errors.joined(separator: "; ") + ".")
+                }
+            }
+            .disabled(asking)
+            .help("One request per holding (EODHD counts 10 API calls each, and needs a plan with fundamentals). The answers are kept.")
+        }
+    }
+
     func color(_ c: AssetClass) -> Color {
         switch c {
         case .shares: .blue
@@ -117,9 +143,20 @@ struct RiskView: View {
                     }
                     HStack(spacing: 6) {
                         if own {
-                            Button("Guess Again") { model.data.assetMix[inst.id] = nil }.controlSize(.small)
+                            Text("yours").font(.caption).foregroundStyle(.secondary)
+                            Button("Undo") { model.data.assetMix[inst.id] = nil }.controlSize(.small)
+                                .help("Back to the data provider's split, or the guess")
+                        } else if case .provider(let f) = model.mixSource(inst) {
+                            Text("from \(f.source), \(f.date.formatted(date: .abbreviated, time: .omitted))").font(.caption).foregroundStyle(.secondary)
+                            if f.other >= 1 {
+                                Text("\(pct(f.other)) other: left out").font(.caption).foregroundStyle(.orange)
+                                    .help("\(f.source) puts part of the fund under \"other\" (often commodities or derivatives): type the split if you know it")
+                            }
                         } else {
                             Text("guessed").font(.caption).foregroundStyle(.secondary)
+                            if let f = model.data.fundAllocations[inst.id], !f.usable {
+                                Text("\(f.source): mostly \"other\"").font(.caption).foregroundStyle(.orange)
+                            }
                         }
                         let t = model.assetMix(inst).total
                         if t < 0.05 {

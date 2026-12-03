@@ -112,6 +112,42 @@ public struct AssetMix: Codable, Hashable, Sendable {
     }
 }
 
+/// What a data provider says a fund holds, kept with where and when it came from.
+public struct FundAllocation: Codable, Hashable, Sendable {
+    /// Shares, bonds and cash in percent of the fund (gold is not a class providers report).
+    public var mix: AssetMix
+    /// Percent the provider puts under "other" or "not classified": not in `mix`.
+    public var other: Double
+    public var source: String
+    public var date: Date
+
+    public init(mix: AssetMix, other: Double, source: String, date: Date) {
+        self.mix = mix
+        self.other = other
+        self.source = source
+        self.date = date
+    }
+
+    /// Usable as the split: most of the fund is in a known class.
+    public var usable: Bool { mix.total > 0 && other < 50 }
+
+    /// From a provider's classes and percentages ("Stock US": 98.7, "Bond": 0.3, "Cash": 1…).
+    /// Short positions can make a part negative: it counts as 0. nil when nothing is known.
+    public static func from(_ parts: [String: Double], source: String, date: Date) -> FundAllocation? {
+        var m = AssetMix(), other = 0.0
+        for (key, raw) in parts {
+            let v = max(0, raw.isFinite ? raw : 0)
+            let k = key.lowercased().replacingOccurrences(of: "_", with: " ")
+            if k.hasPrefix("stock") || k.contains("equit") || k.contains("preferred") || k.contains("convert") { m.shares += v }
+            else if k.contains("bond") || k.contains("fixed income") { m.bonds += v }
+            else if k.contains("cash") || k.contains("money market") { m.cash += v }
+            else { other += v }
+        }
+        guard m.total > 0 || other > 0 else { return nil }
+        return FundAllocation(mix: m, other: other, source: source, date: date)
+    }
+}
+
 /// The portfolio's split over the asset classes, in the base currency.
 public struct AssetBreakdown: Hashable, Sendable {
     public var amounts: [AssetClass: Double]
