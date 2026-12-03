@@ -66,6 +66,8 @@ All screenshots use the built-in demo feed (synthetic prices).
   layers with visibility, order, opacity, icon and lock.
 - Trigger events list and notifications; price and indicator alerts.
 - Portfolio: buys, sells, dividends, cash deposits and withdrawals, interest, costs and splits
+- Target allocation: your own groups (US shares, Europe, gold, cash, money held elsewhere…) with a target share each,
+  the drift from it, and a what-if: price moves, money in or out, buying or rebalancing towards the targets, other targets
   (with split suggestions from the provider); FIFO or average cost; CSV import and export.
 - Base currency with ECB rates; order costs per broker; Belgian capital gains tax; rebalancing;
   compare; saving-plan backtest; monthly plan; advisor.

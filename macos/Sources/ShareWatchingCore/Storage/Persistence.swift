@@ -120,6 +120,8 @@ public struct AppData: Codable, Sendable {
     /// Value per unit on the day before the capital gains tax began (31 December 2025), by
     /// Instrument.id, in the listing's currency: from the data provider, or as you entered it.
     public var taxStartValues: [String: TaxStartValue] = [:]
+    /// Target allocation: the parts of the portfolio and the share each should have.
+    public var allocation: [AllocationGroup] = []
 
     public static var initial: AppData {
         let demo = ProviderConfiguration(id: "demo", kind: ProviderRegistry.demo, name: "Demo (synthetic)")
@@ -188,6 +190,7 @@ extension AppData {
         activeBrokerID = try? c.decodeIfPresent(String.self, forKey: .activeBrokerID)
         brokerOrders = (try? c.decodeIfPresent([Lossy<BrokerOrder>].self, forKey: .brokerOrders))?.compactMap(\.value) ?? []
         taxStartValues = (try? c.decodeIfPresent([String: Lossy<TaxStartValue>].self, forKey: .taxStartValues))?.compactMapValues(\.value) ?? [:]
+        allocation = (try? c.decodeIfPresent([Lossy<AllocationGroup>].self, forKey: .allocation))?.compactMap(\.value) ?? []
     }
 
     /// The chart setup a symbol is shown with: its own, or the general one.

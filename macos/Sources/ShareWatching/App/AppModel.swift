@@ -46,6 +46,8 @@ final class AppModel {
     var isinLookups: [String: Task<Result<String?, Error>, Never>] = [:]
     /// Holdings whose provider had no price for the tax start (not asked again this session).
     var taxStartMissing: Set<String> = []
+    /// The what-if on the Portfolio's Allocation pane (not saved: a scenario is a try-out).
+    var allocationScenario = AllocationScenario()
     var editingAlert: AlertRule?
     /// Drawing being placed on the chart: the tool and the points clicked so far.
     var drawTool: DrawTool? { didSet { drawPending = [] } }
@@ -254,6 +256,7 @@ final class AppModel {
     func forgetUnused(_ ids: [String]) {
         for id in ids where instrument(id) == nil {
             data.targets[id] = nil
+            for g in data.allocation.indices { data.allocation[g].members.removeAll { $0 == id } }
             data.compareIDs?.removeAll { $0 == id }
             if selection == .instrument(id) { selection = .portfolio }
         }

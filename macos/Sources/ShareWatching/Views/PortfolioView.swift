@@ -11,6 +11,7 @@ struct PortfolioView: View {
     @State private var message: String?
     @State private var splitSuggestions: [Trade]?
     @State private var checkingSplits = false
+    @AppStorage("portfolioPane") private var pane = "positions"
 
     var body: some View {
         @Bindable var model = model
@@ -20,17 +21,29 @@ struct PortfolioView: View {
                 Label(e.localizedDescription, systemImage: "exclamationmark.triangle").foregroundStyle(.red)
             case .success(let positions):
                 summary(positions)
-                positionsTable(positions.filter { $0.quantity > 0 || $0.realised != 0 })
-            }
-            HStack {
-                Text("Transactions").font(.headline)
-                Spacer()
-                Picker("Cost method", selection: $model.data.costMethod) {
-                    ForEach(CostMethod.allCases) { Text($0.rawValue).tag($0) }
+                Picker("", selection: $pane) {
+                    Text("Positions").tag("positions")
+                    Text("Allocation").tag("allocation")
                 }
-                .frame(width: 220)
+                .pickerStyle(.segmented).labelsHidden().fixedSize()
+                if pane == "allocation" {
+                    AllocationView()
+                } else {
+                    positionsTable(positions.filter { $0.quantity > 0 || $0.realised != 0 })
+                }
             }
-            transactionsTable
+            // The transactions stay under the positions; the allocation pane needs the room.
+            if pane != "allocation" || (try? model.positions.get()) == nil {
+                HStack {
+                    Text("Transactions").font(.headline)
+                    Spacer()
+                    Picker("Cost method", selection: $model.data.costMethod) {
+                        ForEach(CostMethod.allCases) { Text($0.rawValue).tag($0) }
+                    }
+                    .frame(width: 220)
+                }
+                transactionsTable
+            }
             if let message { Text(message).font(.caption).foregroundStyle(.secondary) }
         }
         .padding(16)
