@@ -32,11 +32,18 @@ public struct ChartSettings: Codable, Hashable, Sendable {
     /// The user's indicators. nil in files from before the builder: then the fixed settings
     /// above are converted (see `specs`).
     public var indicators: [IndicatorSpec]?
+    /// Trigger rules on the chart's price and indicator lines (nil in older files).
+    public var triggers: [TriggerRule]?
     public init() {}
 
     public var specs: [IndicatorSpec] {
         get { indicators ?? IndicatorEngine.legacy(sma: sma, ema: ema, bollinger: bollinger, vwap: vwap, rsi: rsi, macd: macd) }
         set { indicators = newValue }
+    }
+
+    public var triggerRules: [TriggerRule] {
+        get { triggers ?? [] }
+        set { triggers = newValue }
     }
 }
 
@@ -64,6 +71,10 @@ public struct AppData: Codable, Sendable {
     public var rebalanceMinOrder: Double = 250
     /// Instrument ids last shown on the comparison chart.
     public var compareIDs: [String] = []
+    public var plan: InvestmentPlan?
+    public var planLog: [PlanMonth] = []
+    /// Month ("2026-12") whose buy-day reminder was sent.
+    public var planRemindedMonth: String?
 
     public static var initial: AppData {
         let demo = ProviderConfiguration(id: "demo", kind: ProviderRegistry.demo, name: "Demo (synthetic)")
@@ -98,6 +109,9 @@ extension AppData {
         targets = (try? c.decodeIfPresent([String: Double].self, forKey: .targets)) ?? [:]
         rebalanceMinOrder = try c.decodeIfPresent(Double.self, forKey: .rebalanceMinOrder) ?? 250
         compareIDs = (try? c.decodeIfPresent([String].self, forKey: .compareIDs)) ?? []
+        plan = try? c.decodeIfPresent(InvestmentPlan.self, forKey: .plan)
+        planLog = (try? c.decodeIfPresent([PlanMonth].self, forKey: .planLog)) ?? []
+        planRemindedMonth = try c.decodeIfPresent(String.self, forKey: .planRemindedMonth)
     }
 
     public func costInfo(for inst: Instrument) -> InstrumentCostInfo { costInfo[inst.id] ?? InstrumentCostInfo() }

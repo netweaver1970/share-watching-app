@@ -9,12 +9,18 @@ import SwiftUI
 struct Computed {
     var bars: [Bar] = []
     var outputs: [IndicatorOutput] = []
+    /// Every indicator, hidden ones too: triggers may use them.
+    var allOutputs: [UUID: IndicatorOutput] = [:]
+    var triggers: [TriggerResult] = []
 
     init() {}
 
     init(raw: [Bar], settings s: ChartSettings) {
         bars = s.style == .heikinAshi ? BarAggregator.heikinAshi(raw) : raw
-        outputs = s.specs.filter(\.visible).map { IndicatorEngine.compute($0, bars: raw, intraday: s.interval.isIntraday) }
+        let all = s.specs.map { IndicatorEngine.compute($0, bars: raw, intraday: s.interval.isIntraday) }
+        allOutputs = Dictionary(uniqueKeysWithValues: all.map { ($0.id, $0) })
+        outputs = all.filter(\.spec.visible)
+        triggers = s.triggerRules.filter(\.enabled).map { TriggerEngine.evaluate($0, bars: raw, outputs: allOutputs) }
     }
 
     var overlays: [IndicatorOutput] { outputs.filter { $0.spec.kind.overlay } }
@@ -87,10 +93,13 @@ struct ChartScreen: View {
                 Picker("", selection: $inspectorTab) {
                     Text("Context").tag("context")
                     Text("Indicators").tag("indicators")
+                    Text("Triggers").tag("triggers")
                 }
                 .pickerStyle(.segmented).labelsHidden().padding(.horizontal, 14).padding(.top, 10)
                 if inspectorTab == "indicators" {
                     IndicatorBuilder(instrument: instrument)
+                } else if inspectorTab == "triggers" {
+                    TriggerBuilder(instrument: instrument, bars: raw, outputs: computed.allOutputs, interval: settings.interval)
                 } else {
                     ContextPanel(instrument: instrument)
                 }
@@ -222,6 +231,7 @@ struct ChartScreen: View {
                     }
                 }
                 Button("Edit Indicators…") { inspectorTab = "indicators"; showContext = true }
+                Button("Triggers…") { inspectorTab = "triggers"; showContext = true }
             } label: { Label("Indicators", systemImage: "waveform.path.ecg") }
 
             Menu {
@@ -315,7 +325,9 @@ struct ChartScreen: View {
                         .foregroundStyle(Color.accentColor)
                 }
             }
+            ForEach(computed.triggers.filter(\.rule.background), id: \.rule.id) { t in triggerBands(t) }
             ForEach(computed.overlays) { o in indicatorLines(o) }
+            ForEach(computed.triggers, id: \.rule.id) { t in triggerMarkers(t) }
             if let h = hover { RuleMark(x: .value("Bar", h)).foregroundStyle(.secondary.opacity(0.5)) }
             if let last = bars.last {
                 RuleMark(y: .value("Last", last.close))
@@ -357,6 +369,30 @@ struct ChartScreen: View {
             case .line:
                 overlay(l.values, "\(o.id)-\(k)", color, width: o.spec.lineWidth)
             }
+        }
+    }
+
+    @ChartContentBuilder
+    func triggerBands(_ t: TriggerResult) -> some ChartContent {
+        let d = priceDomain
+        ForEach(Array(domainRangeExtended.filter { t.holds.indices.contains($0) && t.holds[$0] == true }), id: \.self) { i in
+            RectangleMark(x: .value("Bar", i), yStart: .value("Low", d.lowerBound), yEnd: .value("High", d.upperBound),
+                          width: .fixed(barWidth / 0.72 + 0.5))
+                .foregroundStyle(Color(hex: t.rule.color).opacity(0.09))
+        }
+    }
+
+    @ChartContentBuilder
+    func triggerMarkers(_ t: TriggerResult) -> some ChartContent {
+        let bars = computed.bars
+        let pad = (priceDomain.upperBound - priceDomain.lowerBound) * 0.025
+        ForEach(t.hits.filter { domainRangeExtended.contains($0) }, id: \.self) { i in
+            let y = t.rule.marker == .arrowDown ? bars[i].high + pad : bars[i].low - pad
+            PointMark(x: .value("Bar", i), y: .value("Signal", y))
+                .symbol {
+                    Image(systemName: t.rule.marker.systemImage)
+                        .font(.system(size: 10)).foregroundStyle(Color(hex: t.rule.color))
+                }
         }
     }
 

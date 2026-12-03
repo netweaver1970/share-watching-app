@@ -32,6 +32,8 @@ struct ContentView: View {
                 CompareView()
             case .backtest:
                 BacktestView()
+            case .plan:
+                PlanView()
             case nil:
                 ContentUnavailableView("Pick a symbol", systemImage: "chart.xyaxis.line",
                                        description: Text("Or press ⌘K to add one."))
@@ -69,6 +71,9 @@ struct SidebarView: View {
         List(selection: $model.selection) {
             Section {
                 Label("Portfolio", systemImage: "briefcase").tag(SidebarItem.portfolio)
+                Label("Monthly plan", systemImage: "calendar.badge.clock")
+                    .badge(model.planDue ? 1 : 0)
+                    .tag(SidebarItem.plan)
                 Label("Capital gains tax", systemImage: "building.columns").tag(SidebarItem.taxes)
                 Label("Order costs", systemImage: "eurosign.circle").tag(SidebarItem.costs)
                 Label {

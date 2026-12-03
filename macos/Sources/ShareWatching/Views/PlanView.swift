@@ -1,0 +1,235 @@
+// SPDX-License-Identifier: Apache-2.0
+// The monthly plan: set it up once, and each month the app lists the orders to place, reminds
+// you on the buy day while the market is open, and logs what you did.
+import ShareWatchingCore
+import SwiftUI
+
+struct PlanView: View {
+    @Environment(AppModel.self) private var model
+    @State private var lastCloses: [String: Double] = [:]
+    @State private var addToPortfolio = true
+
+    var body: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 18) {
+                Text("Monthly plan").font(.title2.bold())
+                if let plan = model.data.plan, plan.enabled {
+                    setup
+                    mix
+                    thisMonth(plan)
+                    history(plan)
+                } else {
+                    intro
+                }
+                Text("The app prepares and reminds; you place the orders at your broker. Estimates use \(model.planTariff.name)'s tariff and the last prices. Not financial advice.")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
+            .padding(16)
+        }
+        .navigationTitle("Monthly plan")
+        .task(id: model.data.targets.keys.sorted()) { await loadCloses() }
+    }
+
+    var intro: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Text("Invest a fixed amount every month, whatever the market does. It takes the timing question off the table, and the history usually favours it over waiting for the right moment (try it on the Backtest page).")
+                .fixedSize(horizontal: false, vertical: true)
+            Text("You choose the amount, the buy day and your target mix. Each month the app works out which ETFs to buy (whatever is furthest below target first, in whole units, with the costs), reminds you on the buy day while the market is open, and keeps a log.")
+                .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            Button("Start a monthly plan") {
+                var p = model.data.plan ?? InvestmentPlan(startMonth: model.planMonth)
+                p.enabled = true
+                model.data.plan = p
+                model.alertsChanged()
+            }
+            .buttonStyle(.borderedProminent)
+        }
+    }
+
+    var setup: some View {
+        @Bindable var model = model
+        let plan = Binding(get: { model.data.plan! }, set: { model.data.plan = $0; model.alertsChanged() })
+        return Grid(alignment: .leading, horizontalSpacing: 12, verticalSpacing: 8) {
+            GridRow {
+                Text("Every month")
+                HStack {
+                    Text("€")
+                    TextField("", value: plan.monthly, format: .number).frame(width: 90)
+                    Text("on day").padding(.leading, 6)
+                    Picker("", selection: plan.buyDay) { ForEach(1...28, id: \.self) { Text("\($0)").tag($0) } }
+                        .labelsHidden().frame(width: 70)
+                    Text("(a weekend moves it to Monday)").foregroundStyle(.secondary)
+                }
+            }
+            GridRow {
+                Text("Broker")
+                HStack {
+                    Picker("", selection: Binding(get: { model.planTariff.id }, set: { plan.wrappedValue.tariffID = $0 })) {
+                        ForEach(model.data.tariffs) { Text($0.name).tag($0.id) }
+                    }
+                    .labelsHidden().frame(width: 200)
+                    Toggle("Whole units only", isOn: plan.wholeUnits).padding(.leading, 8)
+                }
+            }
+            GridRow {
+                Text("Reminder")
+                VStack(alignment: .leading, spacing: 2) {
+                    Toggle("Notify me on the buy day while the market is open", isOn: plan.remind)
+                    Text("The app keeps running in the menu bar for this when its window is closed.").font(.caption).foregroundStyle(.secondary)
+                }
+            }
+            GridRow {
+                Text("")
+                Button("Stop the plan", role: .destructive) {
+                    model.data.plan?.enabled = false
+                    model.alertsChanged()
+                }
+                .controlSize(.small)
+            }
+        }
+    }
+
+    var mix: some View {
+        let targets = model.data.targets.filter { $0.value > 0 }.sorted { $0.value > $1.value }
+        let sum = targets.map(\.value).reduce(0, +)
+        return VStack(alignment: .leading, spacing: 6) {
+            HStack {
+                Text("Target mix").font(.headline)
+                Spacer()
+                Button("Change in Rebalance…") { model.selection = .rebalance }.controlSize(.small)
+            }
+            if targets.isEmpty {
+                Label("No target mix yet. Set target weights under Rebalance (for example 50% SPYL, 50% XDEW).", systemImage: "exclamationmark.triangle")
+                    .foregroundStyle(.orange)
+            } else {
+                HStack(spacing: 16) {
+                    ForEach(targets, id: \.key) { id, w in
+                        Text("\(model.instrument(id)?.symbol ?? id) \((w / sum * 100).formatted(.number.precision(.fractionLength(0))))%")
+                            .padding(.horizontal, 8).padding(.vertical, 3)
+                            .background(.quaternary, in: Capsule())
+                    }
+                }
+            }
+        }
+    }
+
+    func thisMonth(_ plan: InvestmentPlan) -> some View {
+        let month = model.planMonth
+        let state = PlanEngine.state(plan, log: model.data.planLog, month: month, now: .now)
+        let carry = PlanEngine.carry(plan, log: model.data.planLog, before: month)
+        let cash = plan.monthly + carry
+        let orders = model.planOrders(cash: cash, fallbackPrices: lastCloses)
+        let spent = orders.map { $0.amount + $0.cost.total }.reduce(0, +)
+        let buyDay = PlanEngine.buyDate(month, day: plan.buyDay)
+        return VStack(alignment: .leading, spacing: 10) {
+            HStack {
+                Text(monthName(month)).font(.title3.bold())
+                stateBadge(state)
+                Spacer()
+                if let d = buyDay { Text("Buy day: \(d.formatted(.dateTime.weekday(.wide).day().month()))").foregroundStyle(.secondary) }
+            }
+            switch state {
+            case .done, .skipped:
+                let e = model.data.planLog.first { $0.month == month }
+                HStack {
+                    Text(state == .done ? "Done on \(e?.date.formatted(date: .abbreviated, time: .omitted) ?? "") — € \(Fmt.money(e?.invested ?? 0)) invested." : "Skipped this month.")
+                    Button("Undo") { model.undoPlanMonth() }.controlSize(.small)
+                }
+            case .upcoming, .due:
+                Text("To invest: € \(Fmt.money(cash))" + (carry > 0.005 ? " (€ \(Fmt.money(plan.monthly)) plus € \(Fmt.money(carry)) left over from earlier months)" : ""))
+                if orders.isEmpty {
+                    Text(model.data.targets.values.contains { $0 > 0 } ? "Waiting for prices…" : "Set a target mix first.").foregroundStyle(.secondary)
+                } else {
+                    Grid(alignment: .trailing, horizontalSpacing: 16, verticalSpacing: 6) {
+                        GridRow {
+                            Text("Buy").gridColumnAlignment(.leading)
+                            Text("Units"); Text("Last price"); Text("Limit price"); Text("Amount"); Text("Costs"); Text("Total")
+                        }
+                        .font(.caption.bold()).foregroundStyle(.secondary)
+                        ForEach(orders) { o in
+                            GridRow {
+                                VStack(alignment: .leading) {
+                                    Text(o.instrument.symbol).bold()
+                                    Text(o.instrument.name).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                                }
+                                .gridColumnAlignment(.leading)
+                                Text(o.units.formatted())
+                                Text(Fmt.price(o.price) + (model.quotes[o.id] == nil ? "*" : ""))
+                                Text(Fmt.price(o.limit)).help("About 0.2% above the last price: check the ask before you order")
+                                Text("€ " + Fmt.money(o.amount))
+                                Text((o.cost.complete ? "€ " : "≥ € ") + Fmt.money(o.cost.total))
+                                Text("€ " + Fmt.money(o.amount + o.cost.total)).bold()
+                            }
+                            .monospacedDigit()
+                        }
+                    }
+                    .padding(12)
+                    .background(.quaternary.opacity(0.4), in: RoundedRectangle(cornerRadius: 8))
+                    HStack(spacing: 16) {
+                        Text("Left over: € \(Fmt.money(max(0, cash - spent))) (carried to next month)").foregroundStyle(.secondary)
+                        if orders.contains(where: { model.quotes[$0.id] == nil }) {
+                            Text("* last close: no live price right now").font(.caption).foregroundStyle(.orange)
+                        }
+                    }
+                    TradingBadge().font(.callout)
+                    HStack {
+                        Button("I placed these orders") { model.markPlan(.done, orders: orders, addToPortfolio: addToPortfolio) }
+                            .buttonStyle(.borderedProminent)
+                        Toggle("Add them to Portfolio", isOn: $addToPortfolio)
+                            .help("Adds the buys with these estimated prices and costs: correct them from your broker's contract note")
+                        Spacer()
+                        Button("Skip this month") { model.markPlan(.skipped) }
+                    }
+                }
+            }
+        }
+        .padding(14)
+        .background(.background.secondary, in: RoundedRectangle(cornerRadius: 10))
+    }
+
+    func history(_ plan: InvestmentPlan) -> some View {
+        let months = PlanEngine.months(plan, through: .now).dropFirst()
+        return VStack(alignment: .leading, spacing: 6) {
+            if !months.isEmpty {
+                Text("Earlier months").font(.headline)
+                let done = model.data.planLog.filter { $0.status == .done && months.contains($0.month) }
+                Text("\(done.count) of \(months.count) done · € \(Fmt.money(done.map(\.invested).reduce(0, +))) invested through the plan")
+                    .font(.callout).foregroundStyle(.secondary)
+                ForEach(Array(months), id: \.self) { m in
+                    let e = model.data.planLog.first { $0.month == m }
+                    HStack {
+                        Text(monthName(m)).frame(width: 140, alignment: .leading)
+                        Text(e?.status.rawValue ?? "Missed").foregroundStyle(e == nil ? .orange : e!.status == .done ? .green : .secondary)
+                            .frame(width: 70, alignment: .leading)
+                        if let e, e.status == .done { Text("€ " + Fmt.money(e.invested)).monospacedDigit() }
+                    }
+                    .font(.callout)
+                }
+            }
+        }
+    }
+
+    func stateBadge(_ s: PlanState) -> some View {
+        let (text, color): (String, Color) = switch s {
+        case .due: ("Due", .orange)
+        case .upcoming: ("Coming up", .secondary)
+        case .done: ("Done", .green)
+        case .skipped: ("Skipped", .secondary)
+        }
+        return Text(text).font(.caption.bold()).padding(.horizontal, 7).padding(.vertical, 2)
+            .background(color.opacity(0.18), in: Capsule()).foregroundStyle(color)
+    }
+
+    func monthName(_ key: String) -> String {
+        let p = key.split(separator: "-").compactMap { Int($0) }
+        guard p.count == 2, let d = PlanEngine.brussels.date(from: DateComponents(year: p[0], month: p[1], day: 15)) else { return key }
+        return d.formatted(.dateTime.month(.wide).year())
+    }
+
+    func loadCloses() async {
+        for id in model.data.targets.keys {
+            guard let inst = model.instrument(id), let b = try? await model.dailyBars(inst), let c = b.last?.close else { continue }
+            lastCloses[id] = c
+        }
+    }
+}

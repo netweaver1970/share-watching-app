@@ -34,6 +34,11 @@ struct ShareWatchingApp: App {
                     showContext = true
                 }
                 .keyboardShortcut("e", modifiers: [.command, .option])
+                Button("Edit Triggers") {
+                    inspectorTab = "triggers"
+                    showContext = true
+                }
+                .keyboardShortcut("t", modifiers: [.command, .option])
             }
             CommandMenu("Market") {
                 Button("Refresh Quotes") { Task { await model.refreshQuotes(force: true) } }
@@ -43,11 +48,11 @@ struct ShareWatchingApp: App {
             }
         }
 
-        MenuBarExtra(isInserted: Binding(get: { model.data.keepRunningForAlerts && model.data.alerts.contains(where: \.enabled) },
+        MenuBarExtra(isInserted: Binding(get: { model.needsBackground },
                                          set: { on in
             // SwiftUI writes this back while drawing the scene; only a real removal (the user
             // dragging the item off the menu bar) should change anything, or the write loops.
-            if !on && model.data.keepRunningForAlerts && model.data.alerts.contains(where: \.enabled) {
+            if !on && model.needsBackground {
                 model.data.keepRunningForAlerts = false
                 model.alertsChanged()
             }

@@ -13,6 +13,7 @@ enum SidebarItem: Hashable {
     case rebalance
     case compare
     case backtest
+    case plan
 }
 
 @MainActor @Observable
@@ -48,8 +49,8 @@ final class AppModel {
         if data.chart.indicators == nil { data.chart.indicators = data.chart.specs }
         if let first = data.watchlists.first?.items.first { selection = .instrument(first.id) }
         startRefreshing()
-        AppDelegate.keepRunning = data.keepRunningForAlerts && data.alerts.contains(where: \.enabled)
-        if !data.alerts.isEmpty { Notifier.shared.requestAuthorization() }
+        AppDelegate.keepRunning = needsBackground
+        if !data.alerts.isEmpty || planReminders { Notifier.shared.requestAuthorization() }
     }
 
     // MARK: persistence
@@ -164,6 +165,7 @@ final class AppModel {
         refreshTask = Task { [weak self] in
             while !Task.isCancelled {
                 await self?.refreshQuotes()
+                self?.checkPlan()
                 let secs = self?.data.refreshSeconds ?? 30
                 try? await Task.sleep(for: .seconds(max(2, secs)))
             }
@@ -238,8 +240,17 @@ final class AppModel {
         Task { await checkAlerts() }
     }
 
+    /// Plan reminders are on.
+    var planReminders: Bool { data.plan.map { $0.enabled && $0.remind } ?? false }
+
+    /// Keep running in the menu bar with no window: enabled alerts or plan reminders need checking.
+    var needsBackground: Bool {
+        data.keepRunningForAlerts && (data.alerts.contains(where: \.enabled) || planReminders)
+    }
+
     func alertsChanged() {
-        AppDelegate.keepRunning = data.keepRunningForAlerts && data.alerts.contains(where: \.enabled)
+        AppDelegate.keepRunning = needsBackground
+        if planReminders { Notifier.shared.requestAuthorization() }
     }
 
     /// Daily closes for history-based alerts, refreshed at most every 15 minutes per instrument.
@@ -310,5 +321,75 @@ final class AppModel {
 extension Result where Failure == Error {
     init(asyncCatching body: () async throws -> Success) async {
         do { self = .success(try await body()) } catch { self = .failure(error) }
+    }
+
+}
+
+extension AppModel {
+    // MARK: monthly plan
+
+    var planTariff: BrokerTariff {
+        data.tariffs.first { $0.id == data.plan?.tariffID } ?? data.activeTariff
+    }
+
+    /// This month's orders for `cash`, from the target mix (Rebalance) and live prices, falling
+    /// back to `fallbackPrices` (last closes) where there is no quote.
+    func planOrders(cash: Double, fallbackPrices: [String: Double] = [:]) -> [PlanOrder] {
+        guard let plan = data.plan else { return [] }
+        let values = holdingValues()
+        let ids = data.targets.filter { $0.value > 0 }.map(\.key)
+        var instruments: [String: Instrument] = [:], prices: [String: Double] = [:]
+        for id in ids {
+            instruments[id] = instrument(id)
+            prices[id] = quotes[id]?.price ?? fallbackPrices[id]
+        }
+        let holdings = Set(ids).union(values.keys).map { RebalanceHolding(id: $0, value: values[$0] ?? 0, target: data.targets[$0] ?? 0) }
+        return PlanEngine.orders(cash: cash, holdings: holdings, instruments: instruments, prices: prices,
+                                 tariff: planTariff, info: { self.data.costInfo(for: $0) },
+                                 wholeUnits: plan.wholeUnits, minOrder: data.rebalanceMinOrder)
+    }
+
+    var planMonth: String { PlanEngine.monthKey(.now) }
+
+    var planDue: Bool {
+        guard let p = data.plan, p.enabled else { return false }
+        return PlanEngine.state(p, log: data.planLog, month: planMonth, now: .now) == .due
+    }
+
+    /// Buy-day reminder: once a month, while the European market is open.
+    func checkPlan(now: Date = .now) {
+        guard let p = data.plan, p.enabled, p.remind else { return }
+        let month = PlanEngine.monthKey(now)
+        guard data.planRemindedMonth != month,
+              PlanEngine.state(p, log: data.planLog, month: month, now: now) == .due else { return }
+        let phase = TradingWindow.status(at: now).phase
+        guard phase == .overlap || phase == .europe else { return }
+        let cash = p.monthly + PlanEngine.carry(p, log: data.planLog, before: month)
+        let orders = planOrders(cash: cash)
+        let list = orders.map { "\($0.units.formatted()) × \($0.instrument.symbol)" }.joined(separator: ", ")
+        data.planRemindedMonth = month
+        Notifier.shared.post(title: "Monthly plan: buy day",
+                             body: "€ \(Fmt.money(cash)) to invest" + (list.isEmpty ? "." : ": \(list).")
+                                 + (phase == .overlap ? " Spreads are usually tightest now." : " Best after 15:30, when New York is open too."))
+    }
+
+    func markPlan(_ status: PlanMonth.Status, orders: [PlanOrder] = [], addToPortfolio: Bool = false) {
+        let month = planMonth
+        data.planLog.removeAll { $0.month == month }
+        let invested = orders.map { $0.amount + $0.cost.total }.reduce(0, +)
+        data.planLog.append(PlanMonth(month: month, status: status, date: .now, invested: status == .done ? invested : 0))
+        data.planLog.sort { $0.month > $1.month }
+        if status == .done && addToPortfolio {
+            for o in orders {
+                data.transactions.append(Trade(date: .now, kind: .buy, instrument: o.instrument, quantity: o.units, price: o.price,
+                                               fees: o.cost.total, note: "Monthly plan \(month): estimated price and fees, correct them from your broker's note"))
+            }
+        }
+    }
+
+    func undoPlanMonth() {
+        data.planLog.removeAll { $0.month == planMonth }
+        // Also the Portfolio buys "I placed these orders" added for this month.
+        data.transactions.removeAll { $0.note.hasPrefix("Monthly plan \(planMonth):") }
     }
 }

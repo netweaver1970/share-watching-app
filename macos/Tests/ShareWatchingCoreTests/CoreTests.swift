@@ -707,3 +707,85 @@ final class FakeHTTP: @unchecked Sendable {
         #expect(back == rule)
     }
 }
+
+@Suite struct TriggerTests {
+    func bars(_ closes: [Double]) -> [Bar] {
+        closes.enumerated().map { i, c in Bar(time: Date(timeIntervalSince1970: Double(i) * 86_400), open: c, high: c, low: c, close: c) }
+    }
+
+    @Test func crossesAndRuns() {
+        let b = bars([10, 11, 9, 8, 12, 13, 9, 11])
+        let cross = TriggerRule(a: .price(.close), op: .crossesAbove, b: .value(10))
+        let r = TriggerEngine.evaluate(cross, bars: b, outputs: [:])
+        #expect(r.hits == [1, 4, 7])  // 10 → 11 counts: 10 is not above 10
+        let above = TriggerRule(a: .price(.close), op: .isAbove, b: .value(10))
+        let ra = TriggerEngine.evaluate(above, bars: b, outputs: [:])
+        #expect(ra.hits == [1, 4, 7])
+        #expect(TriggerEngine.runs(ra.holds) == [1...1, 4...5, 7...7])
+    }
+
+    @Test func lineOperandsAndMissingIndicator() {
+        let b = bars((0..<60).map { 100 + 10 * sin(Double($0) / 5) })
+        let fast = IndicatorSpec(kind: .movingAverage, length: 3), slow = IndicatorSpec(kind: .movingAverage, length: 10)
+        let outs = Dictionary(uniqueKeysWithValues: [fast, slow].map { ($0.id, IndicatorEngine.compute($0, bars: b)) })
+        let r = TriggerRule(a: .line(spec: fast.id, index: 0), op: .crossesBelow, b: .line(spec: slow.id, index: 0))
+        let res = TriggerEngine.evaluate(r, bars: b, outputs: outs)
+        #expect(res.hits.count >= 2 && res.hits.allSatisfy { $0 >= 10 })
+        #expect(r.title(specs: [fast, slow]) == "SMA 3 crosses below SMA 10")
+        let gone = TriggerEngine.evaluate(r, bars: b, outputs: [:])
+        #expect(gone.hits.isEmpty)
+    }
+
+    @Test func scorecardAgainstAnyDay() {
+        // Rises 1 a bar: every signal is followed by a gain, as is any day.
+        let b = bars((0..<100).map { 100 + Double($0) })
+        let s = SignalScorecard.score(hits: [10, 50, 95], bars: b, horizons: [5, 20])
+        #expect(s[0].signals == 2 && s[0].positiveShare == 100)  // bar 95 has only 4 bars after it
+        #expect(abs(s[0].averageReturn! - ((115.0 / 110 - 1) + (155.0 / 150 - 1)) / 2 * 100) < 1e-9)
+        #expect(s[1].signals == 2 && s[1].baselineAverage != nil && s[1].edge != nil)
+        let e = SignalScorecard.events(hits: [95], bars: b, horizons: [5])
+        #expect(e[0].after == [nil])
+    }
+
+    @Test func triggerBecomesAlert() {
+        let ma = IndicatorSpec(kind: .movingAverage, length: 200)
+        let t = TriggerRule(a: .price(.close), op: .crossesBelow, b: .line(spec: ma.id, index: 0))
+        let a = IndicatorAlert(trigger: t, specs: [ma])
+        #expect(a?.text == "price falls below SMA 200")
+        #expect(IndicatorAlert(trigger: TriggerRule(a: .price(.high), b: .line(spec: ma.id, index: 0)), specs: [ma]) == nil)
+    }
+}
+
+@Suite struct PlanTests {
+    let cal = PlanEngine.brussels
+    func date(_ s: String) -> Date { ISO8601DateFormatter().date(from: s)! }
+    func inst(_ s: String) -> Instrument { Instrument(symbol: s, name: s, exchange: "", currency: "EUR", type: "", providerID: "p") }
+
+    @Test func buyDayMovesOffWeekends() {
+        // 1 Nov 2026 is a Sunday → Monday 2 Nov.
+        let d = PlanEngine.buyDate("2026-11", day: 1)!
+        #expect(cal.component(.day, from: d) == 2)
+        var plan = InvestmentPlan(startMonth: "2026-10")
+        plan.buyDay = 1
+        #expect(PlanEngine.state(plan, log: [], month: "2026-11", now: date("2026-11-01T12:00:00Z")) == .upcoming)
+        #expect(PlanEngine.state(plan, log: [], month: "2026-11", now: date("2026-11-02T08:00:00Z")) == .due)
+        let log = [PlanMonth(month: "2026-11", status: .done, date: .now, invested: 480)]
+        #expect(PlanEngine.state(plan, log: log, month: "2026-11", now: date("2026-11-20T08:00:00Z")) == .done)
+        #expect(PlanEngine.months(plan, through: date("2026-12-15T08:00:00Z")) == ["2026-12", "2026-11", "2026-10"])
+        #expect(PlanEngine.carry(plan, log: log, before: "2026-12") == 20)
+    }
+
+    @Test func ordersUseWholeUnitsAndStayWithinCash() {
+        let zero = BrokerTariff(name: "Zero", venues: [.other: [CommissionTier(upTo: nil, fixed: 1)]], fxFeePercent: 0)
+        let a = inst("A"), b = inst("B")
+        let o = PlanEngine.orders(cash: 1_000,
+                                  holdings: [RebalanceHolding(id: a.id, value: 5_000, target: 50), RebalanceHolding(id: b.id, value: 4_000, target: 50)],
+                                  instruments: [a.id: a, b.id: b], prices: [a.id: 30, b.id: 70], tariff: zero,
+                                  info: { _ in InstrumentCostInfo(tob: .eea, spreadPercent: 0) }, wholeUnits: true, minOrder: 0)
+        let spent = o.map { $0.amount + $0.cost.total }.reduce(0, +)
+        #expect(spent <= 1_000 && 1_000 - spent < 70 + 2)
+        #expect(o.allSatisfy { $0.units == $0.units.rounded() })
+        #expect(o.first { $0.id == b.id }!.amount > o.first { $0.id == a.id }?.amount ?? 0)
+        #expect(o[0].limit >= o[0].price)
+    }
+}
