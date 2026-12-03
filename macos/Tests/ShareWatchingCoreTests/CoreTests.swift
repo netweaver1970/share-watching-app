@@ -1491,6 +1491,17 @@ actor PlannerTransport {
         #expect(try PortfolioMath.ledger([zero], method: .fifo, fees: fees).cash.isEmpty)
     }
 
+    @Test func monthsBetweenStopAndRestart() {
+        #expect(PlanEngine.monthsBetween("2026-11", "2027-02") == ["2026-11", "2026-12", "2027-01"])
+        #expect(PlanEngine.monthsBetween("2026-12", "2026-12").isEmpty)
+    }
+
+    @Test func oldPlanLogStillDecodes() throws {
+        let json = #"{"month":"2026-11","status":"Done","date":"2026-11-05T10:00:00Z","invested":480,"note":""}"#
+        let m = try JSONDecoder.app.decode(PlanMonth.self, from: Data(json.utf8))
+        #expect(m.trades == nil && m.invested == 480)
+    }
+
     @Test func dismissedTriggerEventsStayAway() {
         let e = TriggerEvent(date: .now, instrumentID: "x", symbol: "X", ruleID: UUID(), rule: "r",
                              barTime: Date(timeIntervalSince1970: 86_400), interval: "1D", price: 1, chart: "General chart")

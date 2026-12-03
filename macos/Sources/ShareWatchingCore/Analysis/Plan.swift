@@ -14,6 +14,8 @@ public struct InvestmentPlan: Codable, Hashable, Sendable {
     public var remind = true
     /// First month of the plan ("2026-12").
     public var startMonth: String
+    /// The month the plan was stopped in (nil while it runs or never stopped).
+    public var stoppedMonth: String?
 
     public init(startMonth: String) { self.startMonth = startMonth }
 }
@@ -26,14 +28,17 @@ public struct PlanMonth: Codable, Hashable, Identifiable, Sendable {
     /// Spent on the orders, costs included (done months).
     public var invested: Double
     public var note: String
+    /// The Portfolio buys added for this month (what Undo removes).
+    public var trades: [UUID]?
     public var id: String { month }
 
-    public init(month: String, status: Status, date: Date, invested: Double = 0, note: String = "") {
+    public init(month: String, status: Status, date: Date, invested: Double = 0, note: String = "", trades: [UUID]? = nil) {
         self.month = month
         self.status = status
         self.date = date
         self.invested = invested
         self.note = note
+        self.trades = trades
     }
 }
 
@@ -100,6 +105,19 @@ public enum PlanEngine {
             d = calendar.date(byAdding: .month, value: 1, to: d)!
         }
         return out.reversed()
+    }
+
+    /// The months from `from` up to but not including `to` ("2026-03" to "2026-06": March to May).
+    public static func monthsBetween(_ from: String, _ to: String, calendar: Calendar = brussels) -> [String] {
+        guard let (y, m) = components(from), var d = calendar.date(from: DateComponents(year: y, month: m, day: 1)) else { return [] }
+        var out: [String] = []
+        while out.count < 600 {
+            let k = monthKey(d)
+            if k >= to { break }
+            out.append(k)
+            d = calendar.date(byAdding: .month, value: 1, to: d)!
+        }
+        return out
     }
 
     /// Money left over from done months (whole units rarely spend the exact amount), available on

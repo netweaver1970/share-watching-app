@@ -571,24 +571,60 @@ extension AppModel {
                                  + (phase == .overlap ? " Spreads are usually tightest now." : " Best after 15:30, when New York is open too."))
     }
 
-    func markPlan(_ status: PlanMonth.Status, orders: [PlanOrder] = [], addToPortfolio: Bool = false) {
-        let month = planMonth
-        data.planLog.removeAll { $0.month == month }
-        let invested = orders.map { $0.amount + $0.cost.total }.reduce(0, +)
-        data.planLog.append(PlanMonth(month: month, status: status, date: .now, invested: status == .done ? invested : 0))
-        data.planLog.sort { $0.month > $1.month }
+    /// Marks a month (this one by default) done or skipped. This month's "done" comes with its
+    /// orders; an earlier month marked done afterwards counts as the monthly amount spent.
+    func markPlan(_ status: PlanMonth.Status, orders: [PlanOrder] = [], addToPortfolio: Bool = false, month: String? = nil) {
+        let month = month ?? planMonth
+        undoPlanMonth(month)
+        var invested = orders.map { $0.amount + $0.cost.total }.reduce(0, +)
+        if status == .done && orders.isEmpty && month != planMonth { invested = data.plan?.monthly ?? 0 }
+        var ids: [UUID] = []
         if status == .done && addToPortfolio {
             for o in orders {
-                data.transactions.append(Trade(date: .now, kind: .buy, instrument: o.instrument, quantity: o.units, price: o.nativePrice,
-                                               fees: o.cost.total - o.cost.spread, note: "Monthly plan \(month): estimated price and fees, correct them from your broker's note"))
+                let t = Trade(date: .now, kind: .buy, instrument: o.instrument, quantity: o.units, price: o.nativePrice,
+                              fees: o.cost.total - o.cost.spread, note: "Monthly plan \(month): estimated price and fees, correct them from your broker's note")
+                data.transactions.append(t)
+                ids.append(t.id)
             }
+        }
+        data.planLog.append(PlanMonth(month: month, status: status, date: .now, invested: status == .done ? invested : 0,
+                                      trades: ids.isEmpty ? nil : ids))
+        data.planLog.sort { $0.month > $1.month }
+    }
+
+    /// Clears a month's entry (this one by default) and removes the Portfolio buys it added:
+    /// by id, so a buy corrected from the broker's note goes too and other trades stay.
+    func undoPlanMonth(_ month: String? = nil) {
+        let month = month ?? planMonth
+        guard let e = data.planLog.first(where: { $0.month == month }) else { return }
+        data.planLog.removeAll { $0.month == month }
+        if let ids = e.trades {
+            data.transactions.removeAll { ids.contains($0.id) }
+        } else {
+            // Entries from before the ids were kept: by the note the buys were added with.
+            data.transactions.removeAll { $0.note.hasPrefix("Monthly plan \(month):") }
         }
     }
 
-    func undoPlanMonth() {
-        data.planLog.removeAll { $0.month == planMonth }
-        // Also the Portfolio buys "I placed these orders" added for this month.
-        data.transactions.removeAll { $0.note.hasPrefix("Monthly plan \(planMonth):") }
+    /// Starts the plan, or restarts a stopped one: the months it was stopped count as skipped.
+    func startPlan() {
+        var p = data.plan ?? InvestmentPlan(startMonth: planMonth)
+        if !p.enabled, let stopped = p.stoppedMonth {
+            for m in PlanEngine.monthsBetween(stopped, planMonth) where !data.planLog.contains(where: { $0.month == m }) {
+                data.planLog.append(PlanMonth(month: m, status: .skipped, date: .now, note: "Plan stopped"))
+            }
+            data.planLog.sort { $0.month > $1.month }
+        }
+        p.enabled = true
+        p.stoppedMonth = nil
+        data.plan = p
+        alertsChanged()
+    }
+
+    func stopPlan() {
+        data.plan?.enabled = false
+        data.plan?.stoppedMonth = planMonth
+        alertsChanged()
     }
 }
 

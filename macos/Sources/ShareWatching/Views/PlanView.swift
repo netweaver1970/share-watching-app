@@ -36,12 +36,7 @@ struct PlanView: View {
                 .fixedSize(horizontal: false, vertical: true)
             Text("You choose the amount, the buy day and your target mix. Each month the app works out which ETFs to buy (whatever is furthest below target first, in whole units, with the costs), reminds you on the buy day while the market is open, and keeps a log.")
                 .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-            Button("Start a monthly plan") {
-                var p = model.data.plan ?? InvestmentPlan(startMonth: model.planMonth)
-                p.enabled = true
-                model.data.plan = p
-                model.alertsChanged()
-            }
+            Button(model.data.plan == nil ? "Start a monthly plan" : "Restart the monthly plan") { model.startPlan() }
             .buttonStyle(.borderedProminent)
         }
     }
@@ -80,10 +75,7 @@ struct PlanView: View {
             }
             GridRow {
                 Text("")
-                Button("Stop the plan", role: .destructive) {
-                    model.data.plan?.enabled = false
-                    model.alertsChanged()
-                }
+                Button("Stop the plan", role: .destructive) { model.stopPlan() }
                 .controlSize(.small)
             }
         }
@@ -206,7 +198,19 @@ struct PlanView: View {
                         Text(e?.status.rawValue ?? "Missed").foregroundStyle(e == nil ? .orange : e!.status == .done ? .green : .secondary)
                             .frame(width: 70, alignment: .leading)
                         if let e, e.status == .done { Text(model.baseSign + " " + Fmt.money(e.invested)).monospacedDigit() }
+                        if let note = e?.note, !note.isEmpty { Text(note).foregroundStyle(.secondary) }
+                        Spacer()
+                        // Earlier months can be put right: marked done or skipped afterwards, or cleared.
+                        if e == nil {
+                            Button("Done") { model.markPlan(.done, month: m) }
+                                .help("You bought this month: counts as the monthly amount spent")
+                            Button("Skip") { model.markPlan(.skipped, month: m) }
+                        } else {
+                            Button("Undo") { model.undoPlanMonth(m) }
+                                .help(e?.status == .done ? "Clear this month and remove the buys it added to Portfolio" : "Clear this month")
+                        }
                     }
+                    .controlSize(.small)
                     .font(.callout)
                 }
             }
