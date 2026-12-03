@@ -95,6 +95,10 @@ final class AppModel {
         self.data = store.load()
         // Settings from before the indicator builder: convert once, so the specs keep stable ids.
         if data.chart.indicators == nil { data.chart.indicators = data.chart.specs }
+        // Connections from before every connection named its bank: the bank of their kind's presets.
+        for (i, c) in data.brokers.enumerated() where c.bankID == nil {
+            if let b = BrokerRegistry.shared.kind(c.kind)?.presetBankID, data.bank(b) != nil { data.brokers[i].bankID = b }
+        }
         if let first = data.watchlists.first?.items.first { selection = .instrument(first.id) }
         fx = Self.loadFXCache()
         startRefreshing()
@@ -790,6 +794,11 @@ extension AppModel {
                                planMonthly: data.plan.flatMap { $0.enabled ? $0.monthly : nil }, planDue: planDue,
                                planMissedMonths: missed, taxYear: year, taxRate: data.taxRules.rate, taxHeadroom: headroom,
                                cashBalance: cashBalances.hasAccount ? cashBalances.base : nil)
+        let assets = assetBreakdown
+        if assets.total > 0 {
+            snapshot.assetSplit = Dictionary(uniqueKeysWithValues: AssetClass.allCases.map { ($0.rawValue, (assets.percent($0) * 10).rounded() / 10) })
+            snapshot.portfolioRisk = assets.level
+        }
         if let groupPlan, let groupNow {
             snapshot.groups = groupNow.groups.map {
                 AdvisorGroup(name: $0.name, value: $0.value, weight: $0.weight, target: $0.target,

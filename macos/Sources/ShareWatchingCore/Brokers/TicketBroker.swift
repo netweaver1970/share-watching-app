@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // A broker without an API for orders: the app prepares the order (what to type, the estimated
 // costs and tax), opens the broker's website, and you place it there yourself. When it has
-// executed, you record the price and fees, and the app books it. Me.direct is a preset.
+// executed, you record the price and fees, and the app books it. MeDirect is a preset.
 import Foundation
 
 public struct TicketBroker: Broker {
@@ -25,7 +25,7 @@ public struct TicketBroker: Broker {
     }
 
     public static let medirect = BrokerConfiguration(
-        id: "medirect", kind: BrokerRegistry.ticket, name: "Me.direct",
+        id: "medirect", kind: BrokerRegistry.ticket, name: "MeDirect",
         values: ["url": "https://www.medirect.be/", "dayOnly": "1", "needsISIN": "1", "tariffID": BrokerTariff.medirect.id])
 
     public static var kind: BrokerKind {
@@ -35,7 +35,8 @@ public struct TicketBroker: Broker {
             fields: [ProviderField(key: "url", label: "Website", placeholder: "https://…", optional: true)],
             choices: ["dayOnly": [.init("", "Day and good-till-cancelled orders"), .init("1", "Day orders only")],
                       "needsISIN": [.init("", "By symbol or ISIN"), .init("1", "By ISIN")]],
-            presets: [medirect]
+            presets: [medirect],
+            choiceLabels: ["dayOnly": "Orders", "needsISIN": "Finds instruments"]
         ) { c, s, _ in TicketBroker(config: c, settings: s) }
     }
 

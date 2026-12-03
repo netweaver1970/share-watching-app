@@ -33,24 +33,33 @@ public struct CommissionTier: Codable, Hashable, Sendable {
     public var perBlock: Double
     public var blockSize: Double
     public var percent: Double
+    /// The least the tier costs (e.g. 0.08% with at least €2). nil = no minimum.
+    public var minimum: Double?
 
-    public init(upTo: Double?, fixed: Double = 0, perBlock: Double = 0, blockSize: Double = 10_000, percent: Double = 0) {
+    public init(upTo: Double?, fixed: Double = 0, perBlock: Double = 0, blockSize: Double = 10_000, percent: Double = 0,
+                minimum: Double? = nil) {
         self.upTo = upTo
         self.fixed = fixed
         self.perBlock = perBlock
         self.blockSize = blockSize
         self.percent = percent
+        self.minimum = minimum
     }
 
     func fee(_ amount: Double) -> Double {
         let blocks = perBlock > 0 && blockSize > 0 ? (amount / blockSize).rounded(.up) : 0
-        return fixed + perBlock * blocks + amount * percent / 100
+        return max(minimum ?? 0, fixed + perBlock * blocks + amount * percent / 100)
     }
 }
 
+/// A bank or broker where you buy or keep investments, with its price sheet. This one list is
+/// what every part of the app offers: cost estimates, the plan, order tickets and connections,
+/// and the bank each transaction belongs to.
 public struct BrokerTariff: Codable, Hashable, Identifiable, Sendable {
     public var id: String
     public var name: String
+    /// Where you place orders yourself (an order ticket opens it).
+    public var website: String?
     /// Venues the broker offers. A venue that is missing is "not offered / unknown".
     public var venues: [Venue: [CommissionTier]]
     /// Currency conversion fee in percent of the amount, for listings not in EUR. nil = unknown.
@@ -60,9 +69,11 @@ public struct BrokerTariff: Codable, Hashable, Identifiable, Sendable {
     public var source: String
 
     public init(id: String = UUID().uuidString, name: String, venues: [Venue: [CommissionTier]],
-                fxFeePercent: Double? = nil, withholdsTaxes: Bool = true, note: String = "", source: String = "") {
+                fxFeePercent: Double? = nil, withholdsTaxes: Bool = true, note: String = "", source: String = "",
+                website: String? = nil) {
         self.id = id
         self.name = name
+        self.website = website
         self.venues = venues
         self.fxFeePercent = fxFeePercent
         self.withholdsTaxes = withholdsTaxes
@@ -91,7 +102,7 @@ public struct BrokerTariff: Codable, Hashable, Identifiable, Sendable {
             fxFeePercent: nil, withholdsTaxes: true,
             note: "Tracker tariff: €1 to €250, €2 to €1,000, €3 (Brussels) or €6 (Amsterdam/Paris) to €2,500, "
                 + "then €10 per €10,000 block. Xetra is about €12–15 (€15 used). A new tariff sheet applies from 7 Dec 2026.",
-            source: "https://www.belfius.be/site/retail/nl/rebel/tarief")
+            source: "https://www.belfius.be/site/retail/nl/rebel/tarief", website: "https://www.belfius.be/rebel")
     }
 
     public static var medirect: BrokerTariff {
@@ -101,10 +112,26 @@ public struct BrokerTariff: Codable, Hashable, Identifiable, Sendable {
             fxFeePercent: nil, withholdsTaxes: true,
             note: "0% commission on every ETF order on every exchange since August 2025. "
                 + "Moving a position out costs €50 plus third-party costs.",
-            source: "https://www.test-aankoop.be/invest/beleggen/etf/artikels/2025/08/medirect-etf-0-commissie")
+            source: "https://www.test-aankoop.be/invest/beleggen/etf/artikels/2025/08/medirect-etf-0-commissie",
+            website: "https://www.medirect.be/")
     }
 
-    public static var builtIns: [BrokerTariff] { [rebel, medirect] }
+    public static var saxo: BrokerTariff {
+        BrokerTariff(
+            id: "saxo", name: "Saxo Bank",
+            venues: [.euronextBrussels: [CommissionTier(upTo: nil, percent: 0.08, minimum: 2)],
+                     .euronextAmsterdamParis: [CommissionTier(upTo: nil, percent: 0.08, minimum: 2)],
+                     .xetra: [CommissionTier(upTo: nil, percent: 0.08, minimum: 3)]],
+            fxFeePercent: 0.25, withholdsTaxes: true,
+            note: "Classic tier, ETFs: 0.08% of the amount, at least about €2 on Euronext and €3 on Xetra; "
+                + "0.25% currency conversion. Lower in the Platinum and VIP tiers. Check Saxo's current sheet.",
+            source: "https://www.home.saxo/nl-be/rates-and-conditions/etf/commissions",
+            website: "https://www.home.saxo/nl-be")
+    }
+
+    public static var builtIns: [BrokerTariff] { [rebel, medirect, saxo] }
+    /// Built in after the first versions: added to older files once.
+    public static let addedLater: Set<String> = ["saxo"]
 }
 
 /// Belgian stock exchange tax (taks op de beursverrichtingen) per transaction, buy and sell alike.

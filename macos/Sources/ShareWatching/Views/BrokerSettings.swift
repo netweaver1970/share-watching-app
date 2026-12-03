@@ -26,17 +26,7 @@ struct BrokersSettings: View {
                 }
                 HStack {
                     Menu {
-                        let choices = model.brokerChoices
-                        Section("Practice money") {
-                            ForEach(choices.filter(\.practice)) { c in
-                                Button(c.name) { selected = model.addBroker(kind: c.kind, preset: c.preset) }
-                            }
-                        }
-                        Section("Your broker") {
-                            ForEach(choices.filter { !$0.practice }) { c in
-                                Button(c.name) { selected = model.addBroker(kind: c.kind, preset: c.preset) }
-                            }
-                        }
+                        ConnectionChoices { selected = $0 }
                     } label: { Image(systemName: "plus") }
                         .menuStyle(.borderlessButton).fixedSize()
                     Button { removing = selected } label: { Image(systemName: "minus") }
@@ -64,7 +54,7 @@ struct BrokersSettings: View {
                     BrokerEditor(config: c).id(c.id)
                 } else {
                     ContentUnavailableView("Choose a broker", systemImage: "building.columns",
-                                           description: Text("Add one with +: the practice broker to try things, an order ticket (Me.direct) or Saxo Bank."))
+                                           description: Text("Add one with +: the practice broker to try things, or one of your banks and brokers (Settings → Costs & Taxes lists them), with the ways the app can connect to it."))
                 }
             }
             .frame(minWidth: 520, maxWidth: .infinity, maxHeight: .infinity)
@@ -119,10 +109,12 @@ struct BrokerEditor: View {
                         TextField(f.label, text: Binding(get: { config.values[f.key] ?? "" }, set: { config.values[f.key] = $0 }), prompt: Text(f.placeholder))
                     }
                 }
-                Picker("Estimate costs with", selection: Binding(get: { config.values["tariffID"] ?? "" }, set: { config.values["tariffID"] = $0.isEmpty ? nil : $0 })) {
-                    Text("The default tariff (\(model.data.activeTariff.name))").tag("")
+                Picker("Bank or broker", selection: Binding(get: { config.bankID ?? "" }, set: { config.bankID = $0.isEmpty ? nil : $0 })) {
+                    Text("None: costs as at your main bank (\(model.data.activeTariff.name))").tag("")
                     ForEach(model.data.tariffs) { Text($0.name).tag($0.id) }
                 }
+                Text("Its costs are estimated with this bank's prices, and executions booked in the Portfolio are marked as bought or sold there.")
+                    .font(.caption).foregroundStyle(.secondary)
                 Toggle("Add executions to the Portfolio", isOn: $config.addToPortfolio)
                 if let caps = (try? model.broker(config.id))?.capabilities {
                     Text(caps.practice ? "Practice money: leave this off to keep practice trades out of your Portfolio and tax figures."
@@ -132,21 +124,14 @@ struct BrokerEditor: View {
             }
 
             if signsIn { signInSection }
-            if config.kind == BrokerRegistry.saxo { saxoHelp }
+            if let h = kind?.help { helpSection(h) }
         }
         .formStyle(.grouped)
         .onChange(of: config) { model.updateBroker(config) }
         .task(id: model.secretsRevision) { await refreshSignedIn() }
     }
 
-    func label(_ key: String) -> String {
-        switch key {
-        case "environment": "Environment"
-        case "dayOnly": "Orders"
-        case "needsISIN": "Finds instruments"
-        default: key
-        }
-    }
+    func label(_ key: String) -> String { kind?.choiceLabels[key] ?? key }
 
     func secretField(_ f: ProviderField) -> some View {
         let saved = model.hasBrokerSecret(field: f.key, broker: config.id)
@@ -166,6 +151,11 @@ struct BrokerEditor: View {
         }
     }
 
+    var missingForSignIn: [String] {
+        (kind?.signInRequires ?? []).filter { (config.values[$0] ?? "").isEmpty }
+            .map { k in kind?.fields.first { $0.key == k }?.label ?? k }
+    }
+
     var signInSection: some View {
         Section("Sign-in") {
             HStack {
@@ -181,7 +171,8 @@ struct BrokerEditor: View {
                     Button("Cancel") { signInTask?.cancel() }
                 } else {
                     Button("Sign In in the Browser…") { signInTask = Task { await signIn() } }
-                        .disabled(busy || (config.values["appKey"] ?? "").isEmpty)
+                        .disabled(busy || (kind?.signInRequires ?? []).contains { (config.values[$0] ?? "").isEmpty })
+                        .help(missingForSignIn.isEmpty ? "" : "Fill in " + missingForSignIn.joined(separator: ", ") + " first")
                     if signedIn == true { Button("Sign Out") { Task { await model.signOut(broker: config.id); await refreshSignedIn() } } }
                 }
             }
@@ -190,15 +181,11 @@ struct BrokerEditor: View {
         }
     }
 
-    var saxoHelp: some View {
-        Section("Setting up Saxo") {
+    func helpSection(_ h: BrokerHelp) -> some View {
+        Section(h.title) {
             VStack(alignment: .leading, spacing: 4) {
-                Text("1. Sign in on developer.saxo with your Saxo login and create an application (Apps → Add app).")
-                Text("2. Grant type: PKCE. Redirect URL: http://localhost/sharewatching (any port is accepted).")
-                Text("3. Copy its App Key into App key above, keep the environment on SIM, and sign in.")
-                Text("4. Try orders on SIM (simulated money). For LIVE, Saxo asks you to create a live app once your account is funded; then switch the environment and sign in again.")
-                Text("For a quick test on SIM, a 24-hour token from developer.saxo works without an app.")
-                Link("developer.saxo", destination: URL(string: "https://www.developer.saxo/openapi/appmanagement")!)
+                ForEach(h.steps, id: \.self) { Text($0) }
+                if let u = h.link { Link(h.linkLabel.isEmpty ? (u.host() ?? u.absoluteString) : h.linkLabel, destination: u) }
             }
             .font(.callout).fixedSize(horizontal: false, vertical: true)
         }
@@ -238,5 +225,32 @@ struct BrokerEditor: View {
             result = (false, error.localizedDescription)
         }
         await refreshSignedIn()
+    }
+}
+
+/// The menu items to add a connection: the practice broker, then every bank and broker of the
+/// one list, each with the ways to connect to it. Used wherever a connection is added.
+struct ConnectionChoices: View {
+    @Environment(AppModel.self) private var model
+    var added: (String) -> Void
+
+    var body: some View {
+        Section("Practice money") {
+            ForEach(model.practiceChoices) { c in
+                Button(c.name) { added(model.addBroker(kind: c.kind, preset: c.preset)) }
+            }
+        }
+        Section("Your banks and brokers") {
+            ForEach(model.data.tariffs) { bank in
+                let choices = model.connectionChoices(for: bank)
+                if choices.count == 1, let c = choices.first {
+                    Button(c.name) { added(model.addBroker(kind: c.kind, preset: c.preset)) }
+                } else {
+                    Menu(bank.name) {
+                        ForEach(choices) { c in Button(c.name) { added(model.addBroker(kind: c.kind, preset: c.preset)) } }
+                    }
+                }
+            }
+        }
     }
 }

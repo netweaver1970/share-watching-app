@@ -24,16 +24,19 @@ struct PortfolioView: View {
                 Picker("", selection: $pane) {
                     Text("Positions").tag("positions")
                     Text("Allocation").tag("allocation")
+                    Text("Asset Mix & Risk").tag("risk")
                 }
                 .pickerStyle(.segmented).labelsHidden().fixedSize()
                 if pane == "allocation" {
                     AllocationView()
+                } else if pane == "risk" {
+                    RiskView()
                 } else {
                     positionsTable(positions.filter { $0.quantity > 0 || $0.realised != 0 })
                 }
             }
             // The transactions stay under the positions; the allocation pane needs the room.
-            if pane != "allocation" || (try? model.positions.get()) == nil {
+            if pane == "positions" || (try? model.positions.get()) == nil {
                 HStack {
                     Text("Transactions").font(.headline)
                     Spacer()
@@ -89,7 +92,7 @@ struct PortfolioView: View {
         inst = inst ?? model.allItems.first?.instrument
         return Trade(date: .now, kind: .buy,
                            instrument: inst ?? Instrument(symbol: "", providerID: model.data.activeProviderID),
-                           quantity: 1, price: inst.flatMap { model.quotes[$0.id]?.price } ?? 0)
+                           quantity: 1, price: inst.flatMap { model.quotes[$0.id]?.price } ?? 0, broker: model.defaultBank)
     }
 
     /// Totals in the base currency: values at today's rate, costs at each trade's date.
@@ -172,11 +175,19 @@ struct PortfolioView: View {
             }
             TableColumn("Price / amount") { t in Text(t.kind == .split ? "" : Fmt.price(t.price)).monospacedDigit() }
             TableColumn("Fees") { t in Text(Fmt.money(t.fees)).monospacedDigit() }
+            TableColumn("Bank or broker") { t in Text(t.broker.map { model.data.bank($0)?.name ?? $0 } ?? "—").foregroundStyle(t.broker == nil ? .secondary : .primary) }
             TableColumn("Note") { t in Text(t.note) }
         }
         .contextMenu(forSelectionType: Trade.ID.self) { ids in
             if let id = ids.first, let t = model.data.transactions.first(where: { $0.id == id }) {
                 Button("Edit…") { editing = t }
+                Menu("Bank or Broker") {
+                    ForEach(model.data.tariffs) { b in
+                        Button(b.name) { setBank(b.id, ids) }
+                    }
+                    Divider()
+                    Button("Not Said") { setBank(nil, ids) }
+                }
                 Button("Delete", role: .destructive) { model.data.transactions.removeAll { ids.contains($0.id) } }
             }
         } primaryAction: { ids in
@@ -188,13 +199,24 @@ struct PortfolioView: View {
         }
     }
 
+    /// Marks the transactions as bought, sold or kept at a bank.
+    func setBank(_ bank: String?, _ ids: Set<Trade.ID>) {
+        for i in model.data.transactions.indices where ids.contains(model.data.transactions[i].id) {
+            model.data.transactions[i].broker = bank
+        }
+    }
+
     func exportCSV() {
         let panel = NSSavePanel()
         panel.allowedContentTypes = [.commaSeparatedText]
         panel.nameFieldStringValue = "transactions.csv"
         guard panel.runModal() == .OK, let url = panel.url else { return }
         do {
-            try PortfolioMath.exportCSV(model.data.transactions).write(to: url, atomically: true, encoding: .utf8)
+            // By name, unless two banks share it (then by id, so they don't swap on reading back).
+            let names = Dictionary(grouping: model.data.tariffs, by: { $0.name.lowercased() })
+            try PortfolioMath.exportCSV(model.data.transactions, brokerName: { id in
+                model.data.bank(id).flatMap { names[$0.name.lowercased()]?.count == 1 ? $0.name : nil }
+            }).write(to: url, atomically: true, encoding: .utf8)
             message = "Exported \(model.data.transactions.count) transactions."
         } catch { message = error.localizedDescription }
     }
@@ -206,7 +228,12 @@ struct PortfolioView: View {
         do {
             let txs = try PortfolioMath.importCSV(String(contentsOf: url, encoding: .utf8))
             // Importing the same file twice must not double every holding.
-            let new = txs.filter { t in !model.data.transactions.contains { PortfolioMath.sameTrade($0, t) } }
+            // Banks by name or id, for the rows kept; one not in the list yet is added to it.
+            let new = txs.filter { t in !model.data.transactions.contains { PortfolioMath.sameTrade($0, t) } }.map { t in
+                var t = t
+                t.broker = t.broker.map(model.resolveBank)
+                return t
+            }
             model.data.transactions += new
             message = "Imported \(new.count) transactions" + (new.count < txs.count ? " (\(txs.count - new.count) already there)." : ".")
         } catch { message = error.localizedDescription }
@@ -235,6 +262,7 @@ struct TransactionEditor: View {
                     transaction.instrument = lastSecurity ?? instruments.first ?? Instrument(symbol: "", providerID: model.data.activeProviderID)
                 }
                 if k == .split { transaction.price = 0; transaction.fees = 0; if transaction.quantity == 1 { transaction.quantity = 2 } }
+                if k == .sell, let b = model.bankOfBuys(transaction.instrument) { transaction.broker = b }
             })) {
                 ForEach(Trade.Kind.allCases) { Text($0.rawValue).tag($0) }
             }
@@ -245,7 +273,12 @@ struct TransactionEditor: View {
             } else {
                 // By id: the same symbol can come with more or fewer details (read back from CSV).
                 Picker("Symbol", selection: Binding(get: { transaction.instrument.id },
-                                                    set: { id in if let i = instruments.first(where: { $0.id == id }) { transaction.instrument = i } })) {
+                                                    set: { id in
+                    if let i = instruments.first(where: { $0.id == id }) {
+                        transaction.instrument = i
+                        if transaction.kind == .sell, let b = model.bankOfBuys(i) { transaction.broker = b }
+                    }
+                })) {
                     ForEach(instruments) { Text("\($0.symbol)  (\(model.config($0.providerID)?.name ?? $0.providerID))").tag($0.id) }
                 }
             }
@@ -273,6 +306,11 @@ struct TransactionEditor: View {
             if transaction.kind.isCash {
                 Text("Cash moves on the account: buys, sells and dividends also move it, in the listing's currency.")
                     .font(.caption).foregroundStyle(.secondary)
+            }
+            Picker("Bank or broker", selection: Binding(get: { transaction.broker ?? "" }, set: { transaction.broker = $0.isEmpty ? nil : $0 })) {
+                Text("Not said").tag("")
+                ForEach(model.data.tariffs) { Text($0.name).tag($0.id) }
+                if let b = transaction.broker, model.data.bank(b) == nil { Text(b).tag(b) }
             }
             TextField("Note", text: $transaction.note)
             HStack {

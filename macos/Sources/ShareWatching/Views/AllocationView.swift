@@ -301,6 +301,9 @@ struct GroupEditor: View {
                 if invalid {
                     Text("Enter the target and the amount held elsewhere as numbers.").font(.caption).foregroundStyle(.red)
                 }
+                Picker("Held elsewhere is", selection: $group.outsideClass) {
+                    ForEach(AssetClass.allCases) { Text($0.rawValue).tag($0) }
+                }
                 Text("Money or assets outside the app that belong here, such as a savings account or gold coins.")
                     .font(.caption).foregroundStyle(.secondary)
             }

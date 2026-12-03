@@ -96,13 +96,12 @@ struct TradeView: View {
     var noBroker: some View {
         VStack(alignment: .leading, spacing: 8) {
             Text("No broker set up yet.").font(.headline)
-            Text("Start with the practice broker to try the whole flow with practice money, add Me.direct to prepare orders you place on its website, or connect Saxo Bank (its SIM environment first).")
+            Text("Start with the practice broker to try the whole flow with practice money, or add one of your banks and brokers: an order ticket you place on its website, or its API where the app can connect to one (try its test environment first).")
                 .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             HStack {
                 Button("Add Practice Broker") { brokerID = model.addBroker(kind: BrokerRegistry.practice) }
                     .buttonStyle(.borderedProminent)
-                Button("Add Saxo Bank SIM") { brokerID = model.addBroker(kind: BrokerRegistry.saxo, preset: SaxoBroker.sim) }
-                Button("Add Me.direct") { brokerID = model.addBroker(kind: BrokerRegistry.ticket, preset: TicketBroker.medirect) }
+                Menu("Add Bank or Broker") { ConnectionChoices { brokerID = $0 } }.fixedSize()
                 Button("Brokers…") { openBrokerSettings() }
             }
         }

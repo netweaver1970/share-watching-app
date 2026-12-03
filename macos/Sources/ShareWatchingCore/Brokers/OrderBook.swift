@@ -53,10 +53,11 @@ public enum OrderBook {
     }
 
     /// The Portfolio trade for a fill.
-    public static func trade(_ fill: OrderFill, of order: BrokerOrder) -> Trade {
+    public static func trade(_ fill: OrderFill, of order: BrokerOrder, bank: String? = nil) -> Trade {
         Trade(date: fill.date, kind: order.request.side == .buy ? .buy : .sell, instrument: order.request.instrument,
               quantity: fill.quantity, price: fill.price, fees: fill.fees,
-              note: "\(order.brokerName) order" + (order.brokerOrderID.map { " \($0)" } ?? "") + (order.practice ? " (practice)" : ""))
+              note: "\(order.brokerName) order" + (order.brokerOrderID.map { " \($0)" } ?? "") + (order.practice ? " (practice)" : ""),
+              broker: bank)
     }
 
     /// Units held through one broker's orders, by Instrument.id (for practice money).

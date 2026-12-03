@@ -131,13 +131,23 @@ public actor SaxoBroker: BrowserSignIn {
                      ProviderField(key: "token", label: "24-hour token (SIM)", placeholder: "developer.saxo → Get 24-hour token", secret: true, optional: true)],
             choices: ["environment": [.init("", "SIM: simulated money (test)"), .init("live", "LIVE: real money")]],
             internalSecrets: ["session", "session.live"],
-            presets: [sim, live], presetsOnly: true
+            presets: [sim, live], presetsOnly: true,
+            choiceLabels: ["environment": "Environment"],
+            signInRequires: ["appKey"],
+            help: BrokerHelp(
+                title: "Setting up Saxo",
+                steps: ["1. Sign in on developer.saxo with your Saxo login and create an application (Apps → Add app).",
+                        "2. Grant type: PKCE. Redirect URL: http://localhost/sharewatching (any port is accepted).",
+                        "3. Copy its App Key into App key above, keep the environment on SIM, and sign in.",
+                        "4. Try orders on SIM (simulated money). For LIVE, Saxo asks you to create a live app once your account is funded; then switch the environment and sign in again.",
+                        "For a quick test on SIM, a 24-hour token from developer.saxo works without an app."],
+                link: URL(string: "https://www.developer.saxo/openapi/appmanagement"), linkLabel: "developer.saxo")
         ) { c, s, ctx in SaxoBroker(config: c, settings: s, context: ctx) }
     }
 
     /// Saxo's test environment: simulated money, so a practice broker.
-    public static let sim = BrokerConfiguration(id: "saxo-sim", kind: BrokerRegistry.saxo, name: "Saxo Bank SIM", values: [:])
-    public static let live = BrokerConfiguration(id: "saxo", kind: BrokerRegistry.saxo, name: "Saxo Bank", values: ["environment": "live"])
+    public static let sim = BrokerConfiguration(id: "saxo-sim", kind: BrokerRegistry.saxo, name: "Saxo Bank SIM", values: ["tariffID": BrokerTariff.saxo.id])
+    public static let live = BrokerConfiguration(id: "saxo", kind: BrokerRegistry.saxo, name: "Saxo Bank", values: ["environment": "live", "tariffID": BrokerTariff.saxo.id])
 
     // MARK: sign-in
 

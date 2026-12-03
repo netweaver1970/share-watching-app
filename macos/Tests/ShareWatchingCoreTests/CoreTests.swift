@@ -472,7 +472,7 @@ final class FakeHTTP: @unchecked Sendable {
         // A data.json from before costs, tax and alerts existed.
         let old = #"{"activeProviderID":"demo","chart":{"bollinger":false,"ema":20,"interval":"1D","macd":false,"rsi":true,"showVolume":true,"sma":50,"style":"Candles","vwap":false},"costMethod":"FIFO","providers":[{"extraFields":[],"id":"demo","kind":"demo","name":"Demo","values":{}}],"refreshSeconds":30,"transactions":[],"watchlists":[{"id":"6B1F8E9A-0D2C-4B8E-9C1A-2F3E4D5C6B7A","items":[],"name":"W"}]}"#
         let d = try JSONDecoder.app.decode(AppData.self, from: Data(old.utf8))
-        #expect(d.watchlists.first?.name == "W" && d.alerts.isEmpty && d.tariffs.count == 2 && d.taxRules.rate == 0.10)
+        #expect(d.watchlists.first?.name == "W" && d.alerts.isEmpty && d.tariffs.count == BrokerTariff.builtIns.count && d.taxRules.rate == 0.10)
     }
 
     @Test func unreadableFileIsKept() throws {

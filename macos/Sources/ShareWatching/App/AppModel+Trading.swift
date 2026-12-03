@@ -66,24 +66,88 @@ extension AppModel {
         var kind: String
         var preset: BrokerConfiguration?
         var practice: Bool
-        var id: String { kind + "/" + (preset?.id ?? "") }
+        var id: String { kind + "/" + (preset?.id ?? "") + "/" + (preset?.bankID ?? "") }
     }
 
-    /// What can be added, from every registered kind and its presets, sorted into practice and real.
-    var brokerChoices: [BrokerChoice] {
+    /// Ways to trade with practice money that belong to no bank (the practice broker).
+    var practiceChoices: [BrokerChoice] {
         BrokerRegistry.shared.allKinds.flatMap { k in
-            (k.presetsOnly ? [] : [BrokerChoice(name: k.name, kind: k.id, preset: nil,
-                                                practice: isPractice(BrokerConfiguration(kind: k.id, name: k.name)))])
-                + k.presets.map { BrokerChoice(name: $0.name, kind: k.id, preset: $0, practice: isPractice($0)) }
+            (k.presetsOnly ? [] : [BrokerConfiguration(kind: k.id, name: k.name)]) + k.presets
         }
+        .filter { $0.bankID == nil && isPractice($0) }
+        .map { BrokerChoice(name: $0.name, kind: $0.kind, preset: $0.kind == BrokerRegistry.practice ? nil : $0, practice: true) }
     }
 
-    /// Removes a broker and its Keychain items. Its orders stay in the list as history.
+    /// The ways to connect to one bank or broker of the list: the connections made for it (an
+    /// API, its test environment), else an order ticket that opens its website.
+    func connectionChoices(for bank: BrokerTariff) -> [BrokerChoice] {
+        let made = BrokerRegistry.shared.allKinds.flatMap(\.presets).filter { $0.bankID == bank.id }
+        var out = made.map { p -> BrokerChoice in
+            var c = p
+            c.name = p.name == bank.name || p.name.hasPrefix(bank.name) ? p.name : bank.name + " – " + p.name
+            return BrokerChoice(name: c.name + (isPractice(p) ? " (practice money)" : ""), kind: p.kind, preset: c, practice: isPractice(p))
+        }
+        if !made.contains(where: { $0.kind == BrokerRegistry.ticket }) {
+            var values = ["tariffID": bank.id]
+            if let w = bank.website, !w.isEmpty { values["url"] = w }
+            let ticket = BrokerConfiguration(id: "ticket-" + bank.id, kind: BrokerRegistry.ticket, name: bank.name, values: values)
+            out.append(BrokerChoice(name: bank.name + (made.isEmpty ? "" : " – order ticket"), kind: BrokerRegistry.ticket, preset: ticket, practice: false))
+        }
+        return out
+    }
+
     /// Whether a configuration trades practice money (built to ask, as it depends on its settings).
     func isPractice(_ c: BrokerConfiguration) -> Bool {
         (try? BrokerRegistry.shared.make(c, context: brokerContext()))?.capabilities.practice ?? true
     }
 
+    // MARK: banks and brokers
+
+    /// Adds a bank or broker to the list (without prices yet) and returns its id.
+    @discardableResult
+    func addBank(name: String) -> String {
+        var unique = name, n = 2
+        while data.tariffs.contains(where: { $0.name.lowercased() == unique.lowercased() }) { unique = "\(name) \(n)"; n += 1 }
+        let t = BrokerTariff(name: unique, venues: [.other: [CommissionTier(upTo: nil)]])
+        data.tariffs.append(t)
+        return t.id
+    }
+
+    /// What still uses a bank: transactions, connections, the plan. It can be removed only when nothing does.
+    func bankUses(_ id: String) -> [String] {
+        var out: [String] = []
+        let n = data.transactions.filter { $0.broker == id }.count
+        if n > 0 { out.append("\(n) transaction\(n == 1 ? "" : "s")") }
+        let c = data.brokers.filter { $0.bankID == id }.count
+        if c > 0 { out.append("\(c) connection\(c == 1 ? "" : "s") in Settings → Brokers") }
+        if id == data.activeTariffID { out.append("it is your main bank") }
+        return out
+    }
+
+    func removeBank(_ id: String) {
+        guard bankUses(id).isEmpty else { return }
+        data.tariffs.removeAll { $0.id == id }
+        if BrokerTariff.builtIns.contains(where: { $0.id == id }), !data.removedBuiltInBrokers.contains(id) { data.removedBuiltInBrokers.append(id) }
+        if data.plan?.tariffID == id { data.plan?.tariffID = nil }
+    }
+
+    /// Puts the built-in banks back as they come with the app; banks you added stay.
+    func restoreBuiltInBanks() {
+        for b in BrokerTariff.builtIns {
+            if let i = data.tariffs.firstIndex(where: { $0.id == b.id }) { data.tariffs[i] = b } else { data.tariffs.append(b) }
+        }
+        data.removedBuiltInBrokers = []
+    }
+
+    /// The bank id for a name or id read from a file; a name not in the list is added to it.
+    func resolveBank(_ text: String) -> String {
+        if data.tariffs.contains(where: { $0.id == text }) { return text }
+        let key = text.trimmingCharacters(in: .whitespaces).lowercased()
+        if let t = data.tariffs.first(where: { $0.name.lowercased() == key }) { return t.id }
+        return addBank(name: text.trimmingCharacters(in: .whitespaces))
+    }
+
+    /// Removes a broker and its Keychain items. Its orders stay in the list as history.
     func removeBroker(_ id: String) {
         guard let c = brokerConfig(id) else { return }
         let kind = BrokerRegistry.shared.kind(c.kind)
@@ -109,7 +173,7 @@ extension AppModel {
 
     /// The tariff the app estimates a broker's costs with.
     func tariff(for c: BrokerConfiguration) -> BrokerTariff {
-        c.values["tariffID"].flatMap { id in data.tariffs.first { $0.id == id } } ?? data.activeTariff
+        data.bank(c.bankID) ?? data.activeTariff
     }
 
     /// The order's estimated costs: tiers in euro, so the amount is converted when it can be.
@@ -241,7 +305,9 @@ extension AppModel {
     func book(_ fills: [OrderFill], order id: UUID) {
         guard !fills.isEmpty, let i = data.brokerOrders.firstIndex(where: { $0.id == id }), data.brokerOrders[i].book else { return }
         for f in fills {
-            let t = OrderBook.trade(f, of: data.brokerOrders[i])
+            // Practice money is held at no bank, even when it is booked.
+            let o = data.brokerOrders[i]
+            let t = OrderBook.trade(f, of: o, bank: o.practice ? nil : brokerConfig(o.brokerID)?.bankID)
             data.transactions.append(t)
             data.brokerOrders[i].tradeIDs.append(t.id)
         }

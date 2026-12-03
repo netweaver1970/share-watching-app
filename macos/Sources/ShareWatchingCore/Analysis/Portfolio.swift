@@ -33,10 +33,13 @@ public struct Trade: Codable, Hashable, Identifiable, Sendable {
     /// Buys only: the per-unit acquisition value for capital gains tax when it differs from the
     /// price paid (e.g. the 31 Dec 2025 value for shares bought before the Belgian tax began).
     public var taxBasis: Double?
+    /// The bank or broker it was bought, sold or kept at (a BrokerTariff id). nil = not said.
+    public var broker: String?
 
     public init(id: UUID = UUID(), date: Date, kind: Kind, instrument: Instrument, quantity: Double,
-                price: Double, fees: Double = 0, note: String = "", taxBasis: Double? = nil) {
+                price: Double, fees: Double = 0, note: String = "", taxBasis: Double? = nil, broker: String? = nil) {
         self.taxBasis = taxBasis
+        self.broker = broker
         self.id = id
         self.date = date
         self.kind = kind
@@ -370,14 +373,15 @@ public enum PortfolioMath {
         }
     }
 
-    static let header = "date,kind,provider,symbol,name,currency,quantity,price,fees,note,tax_basis"
+    static let header = "date,kind,provider,symbol,name,currency,quantity,price,fees,note,tax_basis,broker"
 
-    public static func exportCSV(_ txs: [Trade]) -> String {
+    /// `brokerName` writes a bank's name rather than its id (read back by name or id).
+    public static func exportCSV(_ txs: [Trade], brokerName: (String) -> String? = { _ in nil }) -> String {
         func esc(_ s: String) -> String { s.contains(where: { ",\"\n".contains($0) }) ? "\"" + s.replacingOccurrences(of: "\"", with: "\"\"") + "\"" : s }
         let rows = txs.sorted { $0.date < $1.date }.map { t in
             [TimeFormat.date.format(t.date), t.kind.rawValue, t.instrument.providerID, t.instrument.symbol, t.instrument.name,
              t.instrument.currency, String(t.quantity), String(t.price), String(t.fees), t.note,
-             t.taxBasis.map { String($0) } ?? ""].map(esc).joined(separator: ",")
+             t.taxBasis.map { String($0) } ?? "", t.broker.map { brokerName($0) ?? $0 } ?? ""].map(esc).joined(separator: ",")
         }
         return ([header] + rows).joined(separator: "\n") + "\n"
     }
@@ -396,7 +400,8 @@ public enum PortfolioMath {
             let inst = Instrument(symbol: f[3], name: f[4], currency: f[5], providerID: f[2])
             out.append(Trade(date: date, kind: kind, instrument: inst, quantity: q, price: p,
                                    fees: Double(f[8]) ?? 0, note: f.count > 9 ? f[9] : "",
-                                   taxBasis: f.count > 10 ? Double(f[10]) : nil))
+                                   taxBasis: f.count > 10 ? Double(f[10]) : nil,
+                                   broker: f.count > 11 ? f[11].trimmingCharacters(in: .whitespaces).nilIfEmpty : nil))
         }
         return out
     }
@@ -434,4 +439,9 @@ public enum PortfolioMath {
         if !cur.isEmpty || !fields.isEmpty { endRecord() }
         return out
     }
+}
+
+extension String {
+    /// nil for an empty string.
+    var nilIfEmpty: String? { isEmpty ? nil : self }
 }

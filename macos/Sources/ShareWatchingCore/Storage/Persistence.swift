@@ -72,8 +72,12 @@ public struct AppData: Codable, Sendable {
     public var chart: ChartSettings
     public var refreshSeconds: Int
     // Added later: every field below has a default and is optional in the file (see init(from:)).
+    /// The banks and brokers, with their price sheets: the one list every part of the app offers.
     public var tariffs: [BrokerTariff] = BrokerTariff.builtIns
+    /// Your main bank or broker: costs are estimated with it unless something else is chosen.
     public var activeTariffID: String = BrokerTariff.rebel.id
+    /// Built-in banks you removed, so a newer version doesn't add them back.
+    public var removedBuiltInBrokers: [String] = []
     /// By Instrument.id.
     public var costInfo: [String: InstrumentCostInfo] = [:]
     public var taxRules = CapitalGainsRules()
@@ -122,6 +126,9 @@ public struct AppData: Codable, Sendable {
     public var taxStartValues: [String: TaxStartValue] = [:]
     /// Target allocation: the parts of the portfolio and the share each should have.
     public var allocation: [AllocationGroup] = []
+    /// Your own split of an instrument over shares, bonds, gold and cash, by Instrument.id
+    /// (instruments without one use the split guessed from their name and type).
+    public var assetMix: [String: AssetMix] = [:]
 
     public static var initial: AppData {
         let demo = ProviderConfiguration(id: "demo", kind: ProviderRegistry.demo, name: "Demo (synthetic)")
@@ -161,6 +168,23 @@ extension AppData {
         chart = (try? c.decodeIfPresent(ChartSettings.self, forKey: .chart)) ?? ChartSettings()
         refreshSeconds = try c.decodeIfPresent(Int.self, forKey: .refreshSeconds) ?? 30
         tariffs = (try? c.decodeIfPresent([BrokerTariff].self, forKey: .tariffs)) ?? BrokerTariff.builtIns
+        let removed = try? c.decodeIfPresent([String].self, forKey: .removedBuiltInBrokers)
+        if c.contains(.tariffs) && removed == nil {
+            // Written before removals were remembered: a missing built-in from back then was removed
+            // by you; only the ones built in since are added.
+            removedBuiltInBrokers = BrokerTariff.builtIns.map(\.id).filter { id in
+                !BrokerTariff.addedLater.contains(id) && !tariffs.contains { $0.id == id }
+            }
+        } else {
+            removedBuiltInBrokers = removed ?? []
+        }
+        for b in BrokerTariff.builtIns where !tariffs.contains(where: { $0.id == b.id }) && !removedBuiltInBrokers.contains(b.id) {
+            tariffs.append(b)
+        }
+        // Built-ins saved before they had a website get it (an emptied website stays empty).
+        for (i, t) in tariffs.enumerated() where t.website == nil {
+            tariffs[i].website = BrokerTariff.builtIns.first { $0.id == t.id }?.website
+        }
         activeTariffID = try c.decodeIfPresent(String.self, forKey: .activeTariffID) ?? BrokerTariff.rebel.id
         costInfo = (try? c.decodeIfPresent([String: InstrumentCostInfo].self, forKey: .costInfo)) ?? [:]
         taxRules = (try? c.decodeIfPresent(CapitalGainsRules.self, forKey: .taxRules)) ?? CapitalGainsRules()
@@ -191,6 +215,7 @@ extension AppData {
         brokerOrders = (try? c.decodeIfPresent([Lossy<BrokerOrder>].self, forKey: .brokerOrders))?.compactMap(\.value) ?? []
         taxStartValues = (try? c.decodeIfPresent([String: Lossy<TaxStartValue>].self, forKey: .taxStartValues))?.compactMapValues(\.value) ?? [:]
         allocation = (try? c.decodeIfPresent([Lossy<AllocationGroup>].self, forKey: .allocation))?.compactMap(\.value) ?? []
+        assetMix = (try? c.decodeIfPresent([String: Lossy<AssetMix>].self, forKey: .assetMix))?.compactMapValues(\.value) ?? [:]
     }
 
     /// The chart setup a symbol is shown with: its own, or the general one.
@@ -208,6 +233,8 @@ extension AppData {
 
     public func costInfo(for inst: Instrument) -> InstrumentCostInfo { costInfo[inst.id] ?? InstrumentCostInfo() }
     public var activeTariff: BrokerTariff { tariffs.first { $0.id == activeTariffID } ?? tariffs.first ?? .rebel }
+    /// A bank or broker by id.
+    public func bank(_ id: String?) -> BrokerTariff? { id.flatMap { id in tariffs.first { $0.id == id } } }
 }
 
 /// Decodes one element of a list, or nothing when it can't be read.

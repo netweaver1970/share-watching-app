@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // The broker contract. Every broker the app trades through implements `Broker`, so the order
 // ticket, the order list and the portfolio bookkeeping work the same for all of them: a broker
-// with an API (Saxo), one you place orders at yourself (a ticket, e.g. Me.direct) and the
+// with an API (Saxo), one you place orders at yourself (a ticket, e.g. MeDirect) and the
 // practice broker inside the app.
 //
 // To add a broker in Swift: implement `Broker`, then register a kind once at start-up:
@@ -394,6 +394,12 @@ public struct BrokerConfiguration: Codable, Hashable, Identifiable, Sendable {
 
     /// The Keychain account of one of its secrets.
     public func secretAccount(_ key: String) -> String { "broker." + id + "." + key }
+
+    /// The bank or broker (a BrokerTariff id) it trades at; nil for practice money that is no bank.
+    public var bankID: String? {
+        get { values["tariffID"] }
+        set { values["tariffID"] = newValue }
+    }
 }
 
 public struct BrokerKind: Sendable {
@@ -405,10 +411,16 @@ public struct BrokerKind: Sendable {
     public var choices: [String: [Choice]]
     /// Secrets the broker keeps itself (a sign-in session): removed with the configuration.
     public var internalSecrets: [String]
-    /// Ready-made configurations (Me.direct for the ticket kind).
+    /// Ready-made configurations (MeDirect for the ticket kind).
     public var presets: [BrokerConfiguration]
     /// Offered only through its presets (Saxo: SIM or live), not as a blank configuration.
     public var presetsOnly: Bool
+    /// The heading of each pick-list in `choices`, by key.
+    public var choiceLabels: [String: String]
+    /// Fields that must be filled in before signing in through the browser.
+    public var signInRequires: [String]
+    /// How to set it up, shown under its settings.
+    public var help: BrokerHelp?
     public var make: @Sendable (BrokerConfiguration, ProviderSettings, BrokerContext) throws -> any Broker
 
     public struct Choice: Hashable, Sendable {
@@ -419,6 +431,7 @@ public struct BrokerKind: Sendable {
 
     public init(id: String, name: String, summary: String = "", fields: [ProviderField], choices: [String: [Choice]] = [:],
                 internalSecrets: [String] = [], presets: [BrokerConfiguration] = [], presetsOnly: Bool = false,
+                choiceLabels: [String: String] = [:], signInRequires: [String] = [], help: BrokerHelp? = nil,
                 make: @escaping @Sendable (BrokerConfiguration, ProviderSettings, BrokerContext) throws -> any Broker) {
         self.id = id
         self.name = name
@@ -428,7 +441,32 @@ public struct BrokerKind: Sendable {
         self.internalSecrets = internalSecrets
         self.presets = presets
         self.presetsOnly = presetsOnly
+        self.choiceLabels = choiceLabels
+        self.signInRequires = signInRequires
+        self.help = help
         self.make = make
+    }
+
+    /// The bank a configuration of this kind trades at when it doesn't say: for a kind offered only
+    /// through its presets, the one they all share (a ticket can be for any bank, so it gets none).
+    public var presetBankID: String? {
+        guard presetsOnly else { return nil }
+        let ids = Set(presets.compactMap(\.bankID))
+        return ids.count == 1 ? ids.first : nil
+    }
+}
+
+/// Setting-up steps for a kind of broker, written by the broker, shown by the settings page.
+public struct BrokerHelp: Sendable {
+    public var title: String
+    public var steps: [String]
+    public var link: URL?
+    public var linkLabel: String
+    public init(title: String, steps: [String], link: URL? = nil, linkLabel: String = "") {
+        self.title = title
+        self.steps = steps
+        self.link = link
+        self.linkLabel = linkLabel
     }
 }
 

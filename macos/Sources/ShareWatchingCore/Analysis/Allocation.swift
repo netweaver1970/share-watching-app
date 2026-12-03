@@ -16,9 +16,12 @@ public struct AllocationGroup: Codable, Hashable, Identifiable, Sendable {
     public var includesCash: Bool
     /// Held outside the app (a savings account, gold coins…), in the base currency.
     public var outside: Double
+    /// What the money held elsewhere is, for the asset split and risk profile.
+    public var outsideClass: AssetClass
 
     public init(id: String = UUID().uuidString, name: String, target: Double = 0, members: [String] = [],
-                includesCash: Bool = false, outside: Double = 0) {
+                includesCash: Bool = false, outside: Double = 0, outsideClass: AssetClass = .cash) {
+        self.outsideClass = outsideClass
         self.id = id
         self.name = name
         self.target = target
@@ -35,6 +38,17 @@ public struct AllocationGroup: Codable, Hashable, Identifiable, Sendable {
         members = try c.decodeIfPresent([String].self, forKey: .members) ?? []
         includesCash = try c.decodeIfPresent(Bool.self, forKey: .includesCash) ?? false
         outside = try c.decodeIfPresent(Double.self, forKey: .outside) ?? 0
+        outsideClass = (try? c.decodeIfPresent(AssetClass.self, forKey: .outsideClass)) ?? Self.guessClass(name)
+    }
+}
+
+extension AllocationGroup {
+    /// What money held elsewhere for a group probably is, from its name ("Gold" → gold); cash otherwise.
+    public static func guessClass(_ name: String) -> AssetClass {
+        // Only a name that clearly says gold, bonds or cash; a share index name stays cash.
+        let m = AssetMix.guess(Instrument(symbol: "", name: name, providerID: ""))
+        for c in [AssetClass.gold, .bonds] where m[c] == 100 { return c }
+        return .cash
     }
 }
 

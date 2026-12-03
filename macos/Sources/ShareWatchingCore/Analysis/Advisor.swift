@@ -130,6 +130,10 @@ public struct AdvisorSnapshot: Codable, Hashable, Sendable {
     public var groups: [AdvisorGroup]?
     /// What the cash to invest buys, by holding id, worked out over the groups (with `groups`).
     public var groupBuys: [String: Double]?
+    /// Percent of everything (cash and money held elsewhere included) in shares, bonds, gold and cash.
+    public var assetSplit: [String: Double]?
+    /// The risk level that split amounts to (see `AssetBreakdown.level`).
+    public var portfolioRisk: RiskLevel?
 
     public init(date: Date = .now, baseCurrency: String = "EUR", holdings: [AdvisorHolding], watchlist: [String] = [],
                 minOrder: Double = 250, broker: String = "", planMonthly: Double? = nil, planDue: Bool = false,
@@ -347,6 +351,16 @@ public enum AdvisorRules {
             }
         }
 
+        if let r = s.portfolioRisk, r != p.risk, let split = s.assetSplit {
+            let growth = (split[AssetClass.shares.rawValue] ?? 0) + (split[AssetClass.gold.rawValue] ?? 0)
+            let more = RiskLevel.allCases.firstIndex(of: r)! > RiskLevel.allCases.firstIndex(of: p.risk)!
+            out.append(.init(action: .review, title: "Your mix is \(r.rawValue), your profile \(p.risk.rawValue)",
+                             reason: "\(pct(growth)) of everything is in shares and gold (\(p.risk.rawValue) is \(p.risk.band)). "
+                                + (more ? "It can fall further than you said suits you: direct new money to bonds or cash, or change your profile."
+                                        : "It takes less risk than you said suits you: direct new money to shares, or change your profile."),
+                             priority: 4))
+        }
+
         if p.horizonYears < 3 && total > 0 && p.risk != .growth {
             out.append(.init(action: .review, title: "Short horizon",
                              reason: "Money needed within \(p.horizonYears) year\(p.horizonYears == 1 ? "" : "s") is usually kept out of shares: they can fall 30% or more and take years to recover.",
@@ -387,6 +401,7 @@ public enum AdvisorPrompt {
                   "units": number or null, "title": "short imperative", "reason": "why, in one or two sentences"}],
      "cautions": ["risks or things to check"]}
     When the snapshot has "groups", they hold the target mix: judge under- and overweight per group (shares of everything, cash and money held elsewhere included), not per holding; "groupBuys" is where the cash to invest would go.
+    "assetSplit" is the share of everything in shares, bonds, gold and cash, and "portfolioRisk" the risk level it amounts to; compare it with the investor's own risk level.
     Keep it to at most 6 actions, most important first. These are suggestions; the investor decides.
     """
 

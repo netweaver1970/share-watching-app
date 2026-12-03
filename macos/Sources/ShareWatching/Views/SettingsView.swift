@@ -467,32 +467,31 @@ struct CostsTaxSettings: View {
                 Stepper("Taxpayers on this account: \(model.data.taxRules.taxpayers)", value: $model.data.taxRules.taxpayers, in: 1...4)
                 Button("Reset to the 2026 rules") { model.data.taxRules = CapitalGainsRules() }
             }
-            Section("Broker tariffs") {
-                Picker("Your broker", selection: $model.data.activeTariffID) {
+            Section {
+                Picker("Your main bank or broker", selection: $model.data.activeTariffID) {
                     ForEach(model.data.tariffs) { Text($0.name).tag($0.id) }
                 }
                 ForEach(model.data.tariffs) { t in
                     DisclosureGroup(t.name) {
                         TariffEditor(tariff: $model.data.tariffs.element(t.id, fallback: t))
-                        Button("Remove \(t.name)", role: .destructive) {
-                            model.data.tariffs.removeAll { $0.id == t.id }
-                            if model.data.plan?.tariffID == t.id { model.data.plan?.tariffID = nil }
-                        }
-                        .disabled(t.id == model.data.activeTariffID)
-                        .help(t.id == model.data.activeTariffID ? "This is your broker: choose another one first" : "Remove this broker's tariff")
+                        let uses = model.bankUses(t.id)
+                        Button("Remove \(t.name)", role: .destructive) { model.removeBank(t.id) }
+                            .disabled(!uses.isEmpty)
+                            .help(uses.isEmpty ? "Remove this bank or broker" : "Still used by " + uses.joined(separator: ", "))
                     }
                 }
                 HStack {
-                    Button("Add broker") { model.data.tariffs.append(BrokerTariff(name: "My broker", venues: [.other: [CommissionTier(upTo: nil)]])) }
-                    Button("Restore built-in tariffs") { restoringTariffs = true }
-                        .confirmationDialog("Restore the built-in tariffs?", isPresented: $restoringTariffs) {
-                            Button("Restore") {
-                                for b in BrokerTariff.builtIns {
-                                    if let i = model.data.tariffs.firstIndex(where: { $0.id == b.id }) { model.data.tariffs[i] = b } else { model.data.tariffs.append(b) }
-                                }
-                            }
-                        } message: { Text("Your changes to the built-in brokers are replaced; brokers you added stay.") }
+                    Button("Add Bank or Broker") { model.addBank(name: "My bank") }
+                    Button("Restore Built-in Banks") { restoringTariffs = true }
+                        .confirmationDialog("Restore the built-in banks and brokers?", isPresented: $restoringTariffs) {
+                            Button("Restore") { model.restoreBuiltInBanks() }
+                        } message: { Text("Your changes to their prices are replaced; banks you added stay.") }
                 }
+            } header: {
+                Text("Banks and brokers")
+            } footer: {
+                Text("One list for the whole app: cost estimates, the plan, rebalancing, connections in Settings → Brokers, and the bank of each transaction.")
+                    .font(.caption).foregroundStyle(.secondary)
             }
         }
         .formStyle(.grouped)
@@ -505,18 +504,20 @@ struct TariffEditor: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
             TextField("Name", text: $tariff.name)
+            TextField("Website", text: Binding(get: { tariff.website ?? "" }, set: { tariff.website = $0 }), prompt: Text("https://… (opened by its order ticket)"))
             if !tariff.note.isEmpty { Text(tariff.note).font(.caption).foregroundStyle(.secondary) }
             if let u = URL(string: tariff.source), !tariff.source.isEmpty { Link("Tariff source", destination: u).font(.caption) }
             HStack {
                 Text("Currency conversion fee (%)")
-                TextField("unknown", value: $tariff.fxFeePercent, format: .number).frame(width: 80)
+                TextField("", value: $tariff.fxFeePercent, format: .number, prompt: Text("unknown"))
+                    .labelsHidden().frame(width: 90)
                 Text("leave empty if unknown").font(.caption).foregroundStyle(.secondary)
             }
             ForEach(Venue.allCases) { v in
                 VenueTiers(venue: v, tiers: Binding(get: { tariff.venues[v] }, set: { tariff.venues[v] = $0 }))
             }
             Text("A venue without tiers falls back to \"Other\"; with neither, the broker shows no price for it. "
-                 + "Fee per tier = fixed + per block × number of started blocks + percent of the amount.")
+                 + "Fee per tier = fixed + per block × number of started blocks + percent of the amount, and at least the minimum.")
                 .font(.caption).foregroundStyle(.secondary)
         }
     }
@@ -541,16 +542,21 @@ struct VenueTiers: View {
             if let list = tiers {
                 Grid(alignment: .leading, horizontalSpacing: 8, verticalSpacing: 4) {
                     GridRow {
-                        Text("Up to (€)"); Text("Fixed (€)"); Text("Per block (€)"); Text("Block (€)"); Text("% of amount"); Text("")
+                        Group {
+                            Text("Up to (€)"); Text("Fixed (€)"); Text("Per block (€)"); Text("Block (€)"); Text("% of amount"); Text("At least (€)")
+                        }
+                        .lineLimit(1).fixedSize()
+                        Text("")
                     }
                     .font(.caption).foregroundStyle(.secondary)
                     ForEach(list.indices, id: \.self) { i in
                         GridRow {
-                            TextField("no limit", value: tier(i).upTo, format: .number).frame(width: 90)
-                            TextField("", value: tier(i).fixed, format: .number).frame(width: 70)
-                            TextField("", value: tier(i).perBlock, format: .number).frame(width: 70)
-                            TextField("", value: tier(i).blockSize, format: .number).frame(width: 80)
-                            TextField("", value: tier(i).percent, format: .number).frame(width: 60)
+                            TextField("", value: tier(i).upTo, format: .number, prompt: Text("no limit")).labelsHidden().frame(width: 80)
+                            TextField("", value: tier(i).fixed, format: .number).labelsHidden().frame(width: 70)
+                            TextField("", value: tier(i).perBlock, format: .number).labelsHidden().frame(width: 80)
+                            TextField("", value: tier(i).blockSize, format: .number).labelsHidden().frame(width: 80)
+                            TextField("", value: tier(i).percent, format: .number).labelsHidden().frame(width: 80)
+                            TextField("", value: tier(i).minimum, format: .number, prompt: Text("none")).labelsHidden().frame(width: 80)
                             Button { if tiers?.indices.contains(i) == true { tiers?.remove(at: i) }; if tiers?.isEmpty == true { tiers = nil } } label: { Image(systemName: "minus.circle") }
                                 .buttonStyle(.borderless)
                         }
