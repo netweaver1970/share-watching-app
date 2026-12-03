@@ -38,6 +38,8 @@ struct ContentView: View {
                 PlanView()
             case .advisor:
                 AdvisorView()
+            case .triggers:
+                TriggerEventsView()
             case nil:
                 ContentUnavailableView("Pick a symbol", systemImage: "chart.xyaxis.line",
                                        description: Text("Or press ⌘K to add one."))
@@ -96,6 +98,9 @@ struct SidebarView: View {
                 }
                 .badge(model.data.alertEvents.filter { Date.now.timeIntervalSince($0.date) < 86_400 }.count)
                 .tag(SidebarItem.alerts)
+                Label("Trigger events", systemImage: "bolt.horizontal")
+                    .badge(model.data.triggerEvents.filter { Date.now.timeIntervalSince($0.date) < 86_400 }.count)
+                    .tag(SidebarItem.triggers)
                 Label("Rebalance", systemImage: "scalemass").tag(SidebarItem.rebalance)
                 Label("Compare", systemImage: "chart.line.uptrend.xyaxis").tag(SidebarItem.compare)
                 Label("Backtest", systemImage: "clock.arrow.circlepath").tag(SidebarItem.backtest)

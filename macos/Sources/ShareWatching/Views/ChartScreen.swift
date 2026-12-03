@@ -241,6 +241,7 @@ struct ChartScreen: View {
             raw = b
             computed = Computed(raw: b, settings: settings)
             scrollX = max(0, b.count - visible)
+            model.recordTriggers(computed.triggers, bars: computed.base, settings: settings, instrument: instrument)
         } catch is CancellationError {
         } catch {
             self.error = error.localizedDescription

@@ -106,6 +106,8 @@ public struct AppData: Codable, Sendable {
     public var llm = LLMSettings()
     /// What each EODHD key's plan allows, by provider configuration id.
     public var planFeatures: [String: PlanFeatures] = [:]
+    /// Triggers that fired on a chart's newest bar, newest first (at most 500).
+    public var triggerEvents: [TriggerEvent] = []
 
     public static var initial: AppData {
         let demo = ProviderConfiguration(id: "demo", kind: ProviderRegistry.demo, name: "Demo (synthetic)")
@@ -151,6 +153,7 @@ extension AppData {
         profile = (try? c.decodeIfPresent(InvestorProfile.self, forKey: .profile)) ?? InvestorProfile()
         llm = (try? c.decodeIfPresent(LLMSettings.self, forKey: .llm)) ?? LLMSettings()
         planFeatures = (try? c.decodeIfPresent([String: PlanFeatures].self, forKey: .planFeatures)) ?? [:]
+        triggerEvents = (try? c.decodeIfPresent([TriggerEvent].self, forKey: .triggerEvents)) ?? []
         convertCurrencies = try c.decodeIfPresent(Bool.self, forKey: .convertCurrencies) ?? true
     }
 

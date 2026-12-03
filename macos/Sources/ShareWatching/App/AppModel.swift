@@ -15,6 +15,7 @@ enum SidebarItem: Hashable {
     case backtest
     case plan
     case advisor
+    case triggers
 }
 
 @MainActor @Observable
@@ -378,6 +379,7 @@ final class AppModel {
         }
         lastRefresh = .now
         await checkAlerts()
+        await checkTriggers()
     }
 
     // MARK: alerts
@@ -795,5 +797,39 @@ extension AppModel {
             }
         }
         return (out, errors)
+    }
+}
+
+extension AppModel {
+    // MARK: trigger events
+
+    /// Logs (and notifies) the triggers that fire on the newest bar of a chart.
+    func recordTriggers(_ results: [TriggerResult], bars: [Bar], settings s: ChartSettings, instrument: Instrument) {
+        guard !s.style.timeless, !results.isEmpty else { return }
+        let chart = data.symbolCharts[instrument.id] != nil ? "Own chart" : "General chart"
+        let events = TriggerLog.newestBar(results, bars: bars, specs: s.specs, instrumentID: instrument.id,
+                                          symbol: instrument.symbol, interval: s.interval, chart: chart)
+        guard !events.isEmpty else { return }
+        var log = data.triggerEvents
+        let added = TriggerLog.add(events, to: &log)
+        guard !added.isEmpty else { return }
+        data.triggerEvents = log
+        for e in added {
+            Notifier.shared.post(title: "\(e.symbol): \(e.rule)", body: "Trigger on the \(e.interval) chart at \(Fmt.price(e.price))")
+        }
+    }
+
+    /// Watches the daily charts' triggers of the watchlist symbols with today's live price.
+    /// Intraday and weekly charts are logged when they are open.
+    func checkTriggers() async {
+        for inst in allItems.map(\.instrument) {
+            let s = data.chart(for: inst.id)
+            guard s.interval == .d1, !s.style.timeless, s.triggerRules.contains(where: \.enabled),
+                  let h = await history(for: inst) else { continue }
+            let bars = TriggerLog.withLive(h.bars, includesToday: h.includesToday, price: quotes[inst.id]?.price)
+            let outputs = Dictionary(uniqueKeysWithValues: s.specs.map { ($0.id, IndicatorEngine.compute($0, bars: bars)) })
+            let results = s.triggerRules.filter(\.enabled).map { TriggerEngine.evaluate($0, bars: bars, outputs: outputs) }
+            recordTriggers(results, bars: bars, settings: s, instrument: inst)
+        }
     }
 }

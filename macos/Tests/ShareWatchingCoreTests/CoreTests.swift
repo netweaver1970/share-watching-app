@@ -1224,3 +1224,43 @@ final class FakeHTTP: @unchecked Sendable {
         #expect(AdvisorRules.suggestions(s, profile: InvestorProfile()).contains { $0.title.contains("cash on the account") })
     }
 }
+
+@Suite struct TriggerEventTests {
+    func bars(_ closes: [Double]) -> [Bar] {
+        closes.enumerated().map { i, c in Bar(time: Date(timeIntervalSince1970: Double(i) * 86_400), open: c, high: c, low: c, close: c) }
+    }
+
+    @Test func firesOnlyOnTheNewestBar() {
+        let rule = TriggerRule(name: "Above 10", b: .value(10))
+        let b1 = bars([8, 9, 11, 12])          // crossed on bar 2, not the newest
+        let r1 = TriggerEngine.evaluate(rule, bars: b1, outputs: [:])
+        #expect(TriggerLog.newestBar([r1], bars: b1, specs: [], instrumentID: "x", symbol: "X", interval: .d1, chart: "Own chart").isEmpty)
+        let b2 = bars([8, 9, 9.5, 11])
+        let r2 = TriggerEngine.evaluate(rule, bars: b2, outputs: [:])
+        let ev = TriggerLog.newestBar([r2], bars: b2, specs: [], instrumentID: "x", symbol: "X", interval: .d1, chart: "Own chart")
+        #expect(ev.count == 1 && ev[0].price == 11 && ev[0].rule == "Above 10" && ev[0].interval == "1D")
+    }
+
+    @Test func logIsDedupedAndCapped() {
+        let rule = UUID()
+        func ev(_ day: Double, _ sym: String = "x") -> TriggerEvent {
+            TriggerEvent(date: .now, instrumentID: sym, symbol: sym, ruleID: rule, rule: "r",
+                         barTime: Date(timeIntervalSince1970: day * 86_400), interval: "1D", price: 1, chart: "General chart")
+        }
+        var log: [TriggerEvent] = []
+        #expect(TriggerLog.add([ev(1)], to: &log).count == 1)
+        #expect(TriggerLog.add([ev(1)], to: &log).isEmpty)       // same bar again
+        #expect(TriggerLog.add([ev(1, "y"), ev(2)], to: &log).count == 2)
+        #expect(log.first?.barTime == Date(timeIntervalSince1970: 2 * 86_400))
+        TriggerLog.add((3..<600).map { ev(Double($0)) }, to: &log)
+        #expect(log.count == TriggerLog.cap)
+    }
+
+    @Test func livePriceFoldsIntoToday() {
+        let b = bars([10, 11])
+        let same = TriggerLog.withLive(b, includesToday: true, price: 13)
+        #expect(same.count == 2 && same[1].close == 13 && same[1].high == 13)
+        let added = TriggerLog.withLive(b, includesToday: false, price: 9, now: Date(timeIntervalSince1970: 5 * 86_400 + 3_600))
+        #expect(added.count == 3 && added[2].close == 9 && added[2].time == Date(timeIntervalSince1970: 5 * 86_400))
+    }
+}
