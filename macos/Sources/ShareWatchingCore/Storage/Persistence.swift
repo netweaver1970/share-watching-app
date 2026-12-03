@@ -101,6 +101,9 @@ public struct AppData: Codable, Sendable {
     /// Totals, rebalancing and the plan in this currency; other listings converted at ECB rates.
     public var baseCurrency = "EUR"
     public var convertCurrencies = true
+    /// The investor's preferences for the advisor, and the language model it may ask.
+    public var profile = InvestorProfile()
+    public var llm = LLMSettings()
 
     public static var initial: AppData {
         let demo = ProviderConfiguration(id: "demo", kind: ProviderRegistry.demo, name: "Demo (synthetic)")
@@ -143,6 +146,8 @@ extension AppData {
         chartSetups = (try? c.decodeIfPresent([NamedChartSetup].self, forKey: .chartSetups)) ?? []
         chartWindows = (try? c.decodeIfPresent([String].self, forKey: .chartWindows)) ?? []
         baseCurrency = try c.decodeIfPresent(String.self, forKey: .baseCurrency) ?? "EUR"
+        profile = (try? c.decodeIfPresent(InvestorProfile.self, forKey: .profile)) ?? InvestorProfile()
+        llm = (try? c.decodeIfPresent(LLMSettings.self, forKey: .llm)) ?? LLMSettings()
         convertCurrencies = try c.decodeIfPresent(Bool.self, forKey: .convertCurrencies) ?? true
     }
 

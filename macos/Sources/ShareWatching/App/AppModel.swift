@@ -14,6 +14,7 @@ enum SidebarItem: Hashable {
     case compare
     case backtest
     case plan
+    case advisor
 }
 
 @MainActor @Observable
@@ -238,7 +239,7 @@ final class AppModel {
         return (Result { try PortfolioMath.ledger(c.trades, method: data.costMethod) }, c.missing)
     }
 
-    private var baseLedgerPositions: [String: Position] {
+    var baseLedgerPositions: [String: Position] {
         guard case .success(let l) = baseLedger.ledger else { return [:] }
         return Dictionary(uniqueKeysWithValues: l.positions.map { ($0.id, $0) })
     }
@@ -513,5 +514,79 @@ extension AppModel {
         data.planLog.removeAll { $0.month == planMonth }
         // Also the Portfolio buys "I placed these orders" added for this month.
         data.transactions.removeAll { $0.note.hasPrefix("Monthly plan \(planMonth):") }
+    }
+}
+
+extension AppModel {
+    // MARK: advisor
+
+    /// The facts for the advisor. `contexts` holds the 52-week / 200-day context per instrument id.
+    func advisorSnapshot(contexts: [String: MarketContext] = [:], now: Date = .now) -> AdvisorSnapshot {
+        let values = holdingValues()
+        let base = baseLedgerPositions
+        let ids = Set(values.keys).union(data.targets.filter { $0.value > 0 }.keys)
+        let cal = Calendar.utcGregorian
+        let year = cal.component(.year, from: now)
+        // Tax is in euro, whatever the base currency.
+        var headroom: Double?
+        var euroLedger: Ledger?
+        if case .success(let l) = ledger(in: "EUR").ledger {
+            euroLedger = l
+            if year >= data.taxRules.firstYear {
+                headroom = CapitalGainsTax.years(l.sales, rules: data.taxRules, through: year).last?.headroom
+            }
+        }
+        var holdings: [AdvisorHolding] = []
+        for id in ids.sorted() {
+            guard let inst = instrument(id) ?? base[id]?.instrument else { continue }
+            let pos = base[id]
+            let native = quotes[id]?.price ?? contexts[id]?.price
+            var h = AdvisorHolding(id: id, symbol: inst.symbol, name: inst.name, currency: inst.currency,
+                                   units: pos?.quantity ?? 0, value: values[id] ?? 0, costBasis: pos?.costBasis ?? 0,
+                                   target: data.targets[id] ?? 0, price: native,
+                                   basePrice: native.flatMap { toBase($0, inst.currency) },
+                                   fromHigh52: contexts[id]?.fromHigh52, fromSMA200: contexts[id]?.fromSMA200)
+            if let lots = euroLedger?.openLots[id], !lots.isEmpty, let n = native,
+               let eur = convert(n, from: inst.currency, to: "EUR") {
+                let qty = lots.map(\.quantity).reduce(0, +)
+                h.unrealisedTaxGain = CapitalGainsTax.gain(selling: qty, at: eur, lots: lots)
+                if let headroom { h.taxFreeUnits = CapitalGainsTax.taxFreeUnits(lots: lots, price: eur, headroom: headroom) }
+            }
+            holdings.append(h)
+        }
+        var missed = 0
+        if let p = data.plan, p.enabled {
+            let done = Set(data.planLog.map(\.month))
+            missed = PlanEngine.months(p, through: now).dropFirst().filter { !done.contains($0) }.count
+        }
+        let watch = knownInstruments.filter { !ids.contains($0.id) }.map { $0.name.isEmpty ? $0.symbol : "\($0.symbol) — \($0.name)" }
+        return AdvisorSnapshot(date: now, baseCurrency: data.baseCurrency, holdings: holdings, watchlist: watch,
+                               minOrder: data.rebalanceMinOrder, broker: planTariff.name,
+                               planMonthly: data.plan.flatMap { $0.enabled ? $0.monthly : nil }, planDue: planDue,
+                               planMissedMonths: missed, taxYear: year, taxRate: data.taxRules.rate, taxHeadroom: headroom)
+    }
+
+    func hasLLMKey(_ k: LLMKind) -> Bool {
+        _ = secretsRevision
+        return secrets.exists(account: k.keyAccount)
+    }
+
+    func setLLMKey(_ value: String, for k: LLMKind) -> Bool {
+        let ok = secrets.set(value.trimmingCharacters(in: .whitespacesAndNewlines), account: k.keyAccount)
+        secretsRevision += 1
+        return ok
+    }
+
+    /// Asks the chosen language model about the snapshot.
+    func askAdvisor(_ s: AdvisorSnapshot, rules: [AdvisorSuggestion]) async throws -> (reply: AdvisorReply, model: String) {
+        let settings = data.llm
+        let key = settings.kind.needsKey ? secrets.get(account: settings.kind.keyAccount) : nil
+        let answer = try await LLMClient.complete(system: AdvisorPrompt.system,
+                                                  user: AdvisorPrompt.user(s, profile: data.profile, rules: rules),
+                                                  settings: settings, key: key)
+        guard let reply = AdvisorPrompt.parse(answer.text) else {
+            throw LLMError.badResponse("the answer was not in the expected format")
+        }
+        return (reply, answer.model)
     }
 }

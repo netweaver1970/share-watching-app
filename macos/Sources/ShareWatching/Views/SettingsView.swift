@@ -9,6 +9,7 @@ struct SettingsView: View {
         TabView {
             ProvidersSettings().tabItem { Label("Data Providers", systemImage: "antenna.radiowaves.left.and.right") }
             CostsTaxSettings().tabItem { Label("Costs & Taxes", systemImage: "eurosign.circle") }
+            AdvisorSettings().tabItem { Label("Advisor", systemImage: "sparkles") }
             GeneralSettings().tabItem { Label("General", systemImage: "gearshape") }
         }
     }
@@ -521,5 +522,59 @@ struct VenueTiers: View {
             }
         }
         .padding(.vertical, 2)
+    }
+}
+
+/// The language models the advisor may ask: one key per provider, kept in the Keychain.
+struct AdvisorSettings: View {
+    @Environment(AppModel.self) private var model
+    @State private var drafts: [LLMKind: String] = [:]
+    @State private var failed: LLMKind?
+
+    var body: some View {
+        @Bindable var model = model
+        Form {
+            Section {
+                Picker("Ask", selection: $model.data.llm.kind) { ForEach(LLMKind.allCases) { Text($0.rawValue).tag($0) } }
+                Text("The advisor's own checks need nothing here. A language model gives a second opinion on the same facts: pick one and add its API key. Calls are billed to your key by the provider.")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
+            ForEach(LLMKind.allCases) { k in
+                Section(k.rawValue) {
+                    TextField("Model", text: Binding(get: { model.data.llm.models[k.rawValue] ?? "" },
+                                                     set: { model.data.llm.models[k.rawValue] = $0 }),
+                              prompt: Text(k.defaultModel))
+                    if k.needsKey {
+                        let saved = model.hasLLMKey(k)
+                        HStack {
+                            SecureField("API key", text: Binding(get: { drafts[k] ?? "" }, set: { drafts[k] = $0 }),
+                                        prompt: Text(saved ? "Type a new key to replace the saved one" : "Paste your key"))
+                                .onSubmit { save(k) }
+                            Button("Save") { save(k) }.disabled((drafts[k] ?? "").isEmpty)
+                            if saved { Button("Remove") { _ = model.setLLMKey("", for: k) } }
+                        }
+                        if failed == k {
+                            Label("Could not write the key to the Keychain", systemImage: "xmark.octagon").font(.caption).foregroundStyle(.red)
+                        } else if !(drafts[k] ?? "").isEmpty {
+                            Label("Not saved yet: press Return or Save", systemImage: "exclamationmark.circle").font(.caption).foregroundStyle(.orange)
+                        } else if saved {
+                            Label("Key saved in the Keychain", systemImage: "checkmark.seal.fill").font(.caption).foregroundStyle(.green)
+                        }
+                    } else {
+                        TextField("Address", text: $model.data.llm.ollamaURL)
+                    }
+                    if let url = URL(string: k.keyPage) {
+                        Link(k.needsKey ? "Get a key…" : "Get Ollama…", destination: url).font(.caption)
+                    }
+                }
+            }
+        }
+        .formStyle(.grouped)
+    }
+
+    func save(_ k: LLMKind) {
+        guard let v = drafts[k], !v.isEmpty else { return }
+        failed = model.setLLMKey(v, for: k) ? nil : k
+        drafts[k] = nil
     }
 }

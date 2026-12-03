@@ -975,3 +975,109 @@ final class FakeHTTP: @unchecked Sendable {
         #expect(PortfolioMath.converted([odd], to: "EUR", fx: t).missing == ["p:X"])
     }
 }
+
+@Suite struct AdvisorTests {
+    let dec = TimeFormat.date.parse("2026-12-03")!
+    func snap(_ hs: [AdvisorHolding], headroom: Double? = nil, due: Bool = false) -> AdvisorSnapshot {
+        AdvisorSnapshot(date: dec, holdings: hs, minOrder: 100, planDue: due, taxYear: 2026, taxHeadroom: headroom)
+    }
+
+    @Test func newCashGoesToTheUnderweightFirst() {
+        var p = InvestorProfile()
+        p.cashToInvest = 1_000
+        let s = snap([AdvisorHolding(id: "a", symbol: "A", value: 7_000, target: 50, basePrice: 100),
+                      AdvisorHolding(id: "b", symbol: "B", value: 3_000, target: 50, basePrice: 50)])
+        let r = AdvisorRules.suggestions(s, profile: p)
+        let buys = r.filter { $0.action == .buy && $0.amount != nil && $0.title.hasPrefix("Buy") }
+        #expect(buys.count == 1 && buys[0].symbol == "B" && abs(buys[0].amount! - 1_000) < 1e-6 && buys[0].units == 20)
+        // 70/30 is 20 points off: B flagged under target, A paused (no selling by default).
+        #expect(r.contains { $0.action == .hold && $0.symbol == "A" })
+        #expect(!r.contains { $0.action == .sell })
+        p.avoidSelling = false
+        #expect(AdvisorRules.suggestions(s, profile: p).contains { $0.action == .sell && $0.symbol == "A" })
+    }
+
+    @Test func taxAllowanceAndPlanAndMissingTargets() {
+        let s = snap([AdvisorHolding(id: "a", symbol: "A", units: 10, value: 20_000, basePrice: 2_000, taxFreeUnits: 4, unrealisedTaxGain: 8_000)],
+                     headroom: 3_000, due: true)
+        let r = AdvisorRules.suggestions(s, profile: InvestorProfile())
+        #expect(r.first?.title == "Set a target mix")
+        #expect(r.contains { $0.title == "This month's plan is due" })
+        let tax = r.first { $0.title.contains("tax-free allowance") }
+        #expect(tax?.units == 4 && tax?.priority == 2)  // December: urgent
+        var off = InvestorProfile()
+        off.useTaxAllowance = false
+        #expect(!AdvisorRules.suggestions(s, profile: off).contains { $0.title.contains("tax-free") })
+    }
+
+    @Test func horizonShapesTheAdviceAfterAFall() {
+        let s = snap([AdvisorHolding(id: "a", symbol: "A", value: 1_000, target: 100, fromHigh52: -25)])
+        #expect(AdvisorRules.suggestions(s, profile: InvestorProfile()).contains { $0.action == .hold && $0.symbol == "A" })
+        var short = InvestorProfile()
+        short.horizonYears = 2
+        let r = AdvisorRules.suggestions(s, profile: short)
+        #expect(r.contains { $0.action == .review && $0.symbol == "A" } && r.contains { $0.title == "Short horizon" })
+    }
+
+    @Test func parsesAFencedReply() {
+        let text = """
+        Sure:
+        ```json
+        {"summary": "Keep going.", "actions": [{"action": "BUY", "symbol": "SPYL", "amount": "500", "units": null, "title": "Buy SPYL", "reason": "Below target"},
+                                               {"action": "wait", "symbol": "null", "title": "Check costs", "reason": ""}],
+         "cautions": ["Prices move."]}
+        ```
+        """
+        let r = AdvisorPrompt.parse(text)!
+        #expect(r.summary == "Keep going." && r.cautions == ["Prices move."])
+        #expect(r.suggestions.count == 2 && r.suggestions[0].action == .buy && r.suggestions[0].amount == 500 && r.suggestions[0].units == nil)
+        #expect(r.suggestions[1].action == .review && r.suggestions[1].symbol == nil)
+        #expect(AdvisorPrompt.parse("no json here") == nil)
+        let s = snap([AdvisorHolding(id: "a", symbol: "A", value: 1, target: 1)])
+        #expect(AdvisorPrompt.user(s, profile: InvestorProfile(), rules: []).contains("\"symbol\" : \"A\""))
+    }
+
+    @Test func eachProviderRequestAndAnswer() async throws {
+        let http = FakeHTTP()
+        http.answers = [
+            ("anthropic.com", 200, #"{"model":"claude-opus-5-5","stop_reason":"end_turn","content":[{"type":"thinking","thinking":""},{"type":"text","text":"{\"summary\":\"a\"}"}]}"#),
+            ("openai.com", 200, #"{"model":"gpt-5","choices":[{"message":{"content":"{\"summary\":\"o\"}"},"finish_reason":"stop"}]}"#),
+            ("mistral.ai", 200, #"{"choices":[{"message":{"content":"m"}}]}"#),
+            ("googleapis.com", 200, #"{"candidates":[{"content":{"parts":[{"text":"g"}]}}]}"#),
+            ("localhost", 200, #"{"model":"llama3.1","message":{"content":"l"}}"#),
+        ]
+        var s = LLMSettings()
+        for (k, want) in [(LLMKind.anthropic, #"{"summary":"a"}"#), (.openAI, #"{"summary":"o"}"#), (.mistral, "m"), (.gemini, "g"), (.ollama, "l")] {
+            s.kind = k
+            let a = try await LLMClient.complete(system: "sys", user: "hi", settings: s, key: k.needsKey ? "KEY" : nil, fetch: http.fetcher)
+            #expect(a.text == want)
+        }
+        let r = http.requests[0]
+        #expect(r.value(forHTTPHeaderField: "x-api-key") == "KEY" && r.value(forHTTPHeaderField: "anthropic-version") == "2026-10-21")
+        let body = try JSONSerialization.jsonObject(with: r.httpBody!) as! [String: Any]
+        #expect(body["model"] as? String == "claude-opus-5-5" && body["system"] as? String == "sys" && body["temperature"] == nil)
+        #expect(http.requests[1].value(forHTTPHeaderField: "Authorization") == "Bearer KEY")
+        #expect(http.requests[3].url!.absoluteString.contains("models/gemini-2.5-pro:generateContent"))
+        #expect(http.requests[3].value(forHTTPHeaderField: "x-goog-api-key") == "KEY")
+        #expect(http.requests[4].url!.absoluteString == "http://localhost:11434/api/chat")
+    }
+
+    @Test func errorsNeverCarryTheKey() async {
+        let http = FakeHTTP()
+        http.answers = [("anthropic.com", 401, #"{"error":{"message":"invalid x-api-key SECRET123"}}"#)]
+        do {
+            _ = try await LLMClient.complete(system: "", user: "", settings: LLMSettings(), key: "SECRET123", fetch: http.fetcher)
+            Issue.record("expected an error")
+        } catch {
+            #expect(!error.localizedDescription.contains("SECRET123"))
+            #expect(error.localizedDescription.contains("401"))
+        }
+        await #expect(throws: LLMError.noKey(LLMKind.anthropic.rawValue)) {
+            try await LLMClient.complete(system: "", user: "", settings: LLMSettings(), key: nil, fetch: http.fetcher)
+        }
+        http.answers = [("anthropic.com", 200, #"{"stop_reason":"refusal","stop_details":{"type":"refusal","explanation":"no"},"content":[]}"#)]
+        await #expect(throws: LLMError.refused("no")) {
+            try await LLMClient.complete(system: "", user: "", settings: LLMSettings(), key: "k", fetch: http.fetcher)
+        }
+    }
+}
