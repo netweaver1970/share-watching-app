@@ -5,7 +5,8 @@ import SwiftUI
 
 @main
 struct ShareWatchingApp: App {
-    @State private var model = AppModel(store: AppDataStore(directory: ShareWatchingApp.dataDirectory))
+    @State private var model = AppModel(store: AppDataStore(directory: ShareWatchingApp.dataDirectory),
+                                            cache: BarCache(directory: ShareWatchingApp.dataDirectory?.appendingPathComponent("bars", isDirectory: true)))
 
     /// `--data-dir <folder>`: keep the settings, watchlists and portfolio there instead of in
     /// Application Support (for testing, or a second set of data).
