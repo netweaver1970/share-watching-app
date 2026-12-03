@@ -8,19 +8,20 @@ import SwiftUI
 struct TriggerBuilder: View {
     @Environment(AppModel.self) private var model
     let instrument: Instrument
+    @Binding var chart: ChartSettings
     let bars: [Bar]
     let outputs: [UUID: IndicatorOutput]
     let interval: BarInterval
     @State private var selection: UUID?
 
-    var specs: [IndicatorSpec] { model.data.chart.specs }
+    var specs: [IndicatorSpec] { chart.specs }
 
     var body: some View {
         @Bindable var model = model
         VStack(alignment: .leading, spacing: 10) {
             Text("Triggers").font(.title3.bold())
             List(selection: $selection) {
-                ForEach($model.data.chart.triggerRules) { $rule in
+                ForEach($chart.triggerRules) { $rule in
                     HStack(spacing: 8) {
                         Toggle("", isOn: $rule.enabled).labelsHidden().toggleStyle(.checkbox)
                         Image(systemName: rule.marker.systemImage).foregroundStyle(Color(hex: rule.color)).font(.caption)
@@ -28,8 +29,8 @@ struct TriggerBuilder: View {
                     }
                     .tag(rule.id)
                 }
-                .onMove { model.data.chart.triggerRules.move(fromOffsets: $0, toOffset: $1) }
-                .onDelete { model.data.chart.triggerRules.remove(atOffsets: $0) }
+                .onMove { chart.triggerRules.move(fromOffsets: $0, toOffset: $1) }
+                .onDelete { chart.triggerRules.remove(atOffsets: $0) }
             }
             .listStyle(.bordered(alternatesRowBackgrounds: true))
             .frame(minHeight: 90, idealHeight: 130, maxHeight: 180)
@@ -53,17 +54,17 @@ struct TriggerBuilder: View {
             .labelStyle(.iconOnly).controlSize(.small)
 
             Divider()
-            if let i = model.data.chart.triggerRules.firstIndex(where: { $0.id == selection }) {
+            if let i = chart.triggerRules.firstIndex(where: { $0.id == selection }) {
                 ScrollView {
                     VStack(alignment: .leading, spacing: 14) {
-                        TriggerEditor(rule: $model.data.chart.triggerRules[i], specs: specs)
+                        TriggerEditor(rule: $chart.triggerRules[i], specs: specs)
                         Divider()
-                        Scorecard(rule: model.data.chart.triggerRules[i], instrument: instrument, bars: bars,
+                        Scorecard(rule: chart.triggerRules[i], instrument: instrument, bars: bars,
                                   outputs: outputs, interval: interval, specs: specs)
                     }
                 }
             } else {
-                Text(model.data.chart.triggerRules.isEmpty
+                Text(chart.triggerRules.isEmpty
                      ? "No triggers yet. Add a ready-made one with + to see where it fired on this chart and what happened after."
                      : "Select a trigger to change it and see its scorecard.")
                     .foregroundStyle(.secondary)
@@ -72,19 +73,19 @@ struct TriggerBuilder: View {
             }
         }
         .padding(14)
-        .onAppear { if selection == nil { selection = model.data.chart.triggerRules.first?.id } }
+        .onAppear { if selection == nil { selection = chart.triggerRules.first?.id } }
     }
 
     enum Preset { case aboveAverage, belowAverage, goldenCross, rsiOversold, macdCross, dip, custom }
 
     /// The chart's indicator matching `match`, or a new one (added to the chart, visible).
     func ensure(_ match: (IndicatorSpec) -> Bool, _ make: () -> IndicatorSpec) -> IndicatorSpec {
-        if let s = model.data.chart.specs.first(where: match) {
-            if let i = model.data.chart.specs.firstIndex(where: { $0.id == s.id }) { model.data.chart.specs[i].visible = true }
+        if let s = chart.specs.first(where: match) {
+            if let i = chart.specs.firstIndex(where: { $0.id == s.id }) { chart.specs[i].visible = true }
             return s
         }
         let s = make()
-        model.data.chart.specs.append(s)
+        chart.specs.append(s)
         return s
     }
 
@@ -118,21 +119,21 @@ struct TriggerBuilder: View {
         case .custom:
             r = TriggerRule(a: .price(.close), op: .crossesAbove, b: .value((bars.last?.close ?? 100).rounded()))
         }
-        model.data.chart.triggerRules.append(r)
+        chart.triggerRules.append(r)
         selection = r.id
     }
 
     func duplicate() {
-        guard let i = model.data.chart.triggerRules.firstIndex(where: { $0.id == selection }) else { return }
-        var c = model.data.chart.triggerRules[i]
+        guard let i = chart.triggerRules.firstIndex(where: { $0.id == selection }) else { return }
+        var c = chart.triggerRules[i]
         c.id = UUID()
-        model.data.chart.triggerRules.insert(c, at: i + 1)
+        chart.triggerRules.insert(c, at: i + 1)
         selection = c.id
     }
 
     func remove() {
-        model.data.chart.triggerRules.removeAll { $0.id == selection }
-        selection = model.data.chart.triggerRules.first?.id
+        chart.triggerRules.removeAll { $0.id == selection }
+        selection = chart.triggerRules.first?.id
     }
 }
 

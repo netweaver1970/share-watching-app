@@ -4,6 +4,8 @@ import SwiftUI
 
 struct ContentView: View {
     @Environment(AppModel.self) private var model
+    @Environment(\.openWindow) private var openWindow
+    @State private var reopened = false
 
     var body: some View {
         @Bindable var model = model
@@ -39,6 +41,13 @@ struct ContentView: View {
                                        description: Text("Or press ⌘K to add one."))
             }
         }
+        .onAppear {
+            // The chart windows that were open when the app quit (opening one that is already
+            // open just brings it forward).
+            guard !reopened else { return }
+            reopened = true
+            for t in model.data.chartWindows { openWindow(id: "chart", value: t) }
+        }
         .sheet(isPresented: $model.showSearch) { SearchSheet() }
         .sheet(item: $model.editingAlert) { r in AlertEditor(rule: r) }
         .sheet(item: $model.costSheetFor) { inst in
@@ -64,6 +73,7 @@ struct ContentView: View {
 
 struct SidebarView: View {
     @Environment(AppModel.self) private var model
+    @Environment(\.openWindow) private var openWindow
     @State private var renaming: UUID?
 
     var body: some View {
@@ -93,6 +103,8 @@ struct SidebarView: View {
                         WatchRow(instrument: item.instrument)
                             .tag(SidebarItem.instrument(item.id))
                             .contextMenu {
+                                Button("Open in New Window") { openWindow(id: "chart", value: item.id) }
+                                Divider()
                                 Button("Order costs…") { model.costSheetFor = item.instrument }
                                 Button("Add alert…") { model.editingAlert = AlertRule(instrument: item.instrument,
                                     condition: .priceBelow(((model.quotes[item.id]?.price ?? 0) * 0.95).rounded())) }

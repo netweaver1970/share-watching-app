@@ -21,6 +21,7 @@ struct ShareWatchingApp: App {
             CommandGroup(after: .newItem) {
                 Button("Add Symbol…") { model.showSearch = true }
                     .keyboardShortcut("k", modifiers: .command)
+                NewChartWindowButton().environment(model)
             }
             CommandGroup(after: .sidebar) {
                 Button(showContext && inspectorTab == "context" ? "Hide Context" : "Show Context") {
@@ -39,7 +40,7 @@ struct ShareWatchingApp: App {
                     showContext = true
                 }
                 .keyboardShortcut("t", modifiers: [.command, .option])
-                Picker("Chart Style", selection: $model.data.chart.style) {
+                Picker("Chart Style", selection: model.chartBinding(model.selectedInstrumentID).style) {
                     ForEach(Array(ChartStyle.allCases.enumerated()), id: \.element) { k, st in
                         if k < 9 {
                             Text(st.rawValue).tag(st).keyboardShortcut(KeyEquivalent(Character("\(k + 1)")), modifiers: [.command, .control])
@@ -67,6 +68,12 @@ struct ShareWatchingApp: App {
                     .keyboardShortcut("p", modifiers: [.command, .shift])
             }
         }
+
+        WindowGroup("Chart", id: "chart", for: String.self) { $target in
+            ChartWindow(target: $target)
+                .environment(model)
+        }
+        .defaultSize(width: 1000, height: 680)
 
         MenuBarExtra(isInserted: Binding(get: { model.needsBackground },
                                          set: { on in
@@ -100,6 +107,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     func applicationDidFinishLaunching(_ notification: Notification) {
         NSApp.setActivationPolicy(.regular)
         NSApp.activate(ignoringOtherApps: true)
+    }
+
+    /// Set while quitting: windows closing then are still part of the layout to restore.
+    nonisolated(unsafe) static var terminating = false
+
+    func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        Self.terminating = true
+        return .terminateNow
     }
 
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { !Self.keepRunning }

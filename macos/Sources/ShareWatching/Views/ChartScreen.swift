@@ -124,7 +124,11 @@ struct ChartScreen: View {
     /// Swift Charts only draws fixed-width marks on a numeric axis, so bar width follows the zoom.
     var barWidth: CGFloat { max(1, (paneWidth - 60) / CGFloat(visible + 2) * 0.72) }
 
-    private var settings: ChartSettings { model.data.chart }
+    private var settings: ChartSettings { model.chart(for: instrument.id) }
+    private var chart: Binding<ChartSettings> { model.chartBinding(instrument.id) }
+    @Environment(\.undoManager) private var undoManager
+    @State private var savingSetup = false
+    @State private var setupName = ""
 
     var body: some View {
         @Bindable var model = model
@@ -167,11 +171,11 @@ struct ChartScreen: View {
                 }
                 .pickerStyle(.segmented).labelsHidden().padding(.horizontal, 14).padding(.top, 10)
                 if inspectorTab == "indicators" {
-                    IndicatorBuilder(instrument: instrument)
+                    IndicatorBuilder(chart: chart, instrument: instrument)
                 } else if inspectorTab == "drawings" {
                     DrawingList(instrument: instrument)
                 } else if inspectorTab == "triggers" {
-                    TriggerBuilder(instrument: instrument, bars: computed.base, outputs: computed.allOutputs, interval: settings.interval)
+                    TriggerBuilder(instrument: instrument, chart: chart, bars: computed.base, outputs: computed.allOutputs, interval: settings.interval)
                 } else {
                     ContextPanel(instrument: instrument)
                 }
@@ -182,6 +186,7 @@ struct ChartScreen: View {
         .task(id: LoadKey(instrument: instrument.id, interval: settings.interval)) { await load() }
         .onChange(of: settings) { old, new in
             computed = Computed(raw: raw, settings: new)
+            registerUndo(old, new)
             // Renko and Kagi have far fewer bars than time charts: show the latest ones again.
             if old.style.timeless != new.style.timeless || old.renkoBox != new.renkoBox || old.kagiPercent != new.kagiPercent {
                 let n = computed.bars.count
@@ -189,6 +194,22 @@ struct ChartScreen: View {
                 scrollX = max(0, n - visible)
             }
         }
+        .onChange(of: drawings) { old, new in
+            guard old != new, let um = undoManager else { return }
+            let id = instrument.id
+            um.registerUndo(withTarget: model) { m in m.data.drawings[id] = old.isEmpty ? nil : old }
+            um.setActionName("Drawing")
+        }
+        .alert("Save Setup", isPresented: $savingSetup) {
+            TextField("Name", text: $setupName)
+            Button("Save") {
+                let name = setupName.trimmingCharacters(in: .whitespaces)
+                guard !name.isEmpty else { return }
+                model.data.chartSetups.removeAll { $0.name == name }
+                model.data.chartSetups.append(NamedChartSetup(name: name, chart: settings))
+            }
+            Button("Cancel", role: .cancel) {}
+        } message: { Text("Saves this chart's indicators, triggers and style, to apply to other symbols.") }
         .navigationTitle(instrument.symbol)
         .navigationSubtitle(instrument.name)
     }
@@ -285,38 +306,38 @@ struct ChartScreen: View {
     @ToolbarContentBuilder var toolbar: some ToolbarContent {
         @Bindable var model = model
         ToolbarItemGroup {
-            Picker("Interval", selection: $model.data.chart.interval) {
+            Picker("Interval", selection: chart.interval) {
                 ForEach(model.supportedIntervals(for: instrument)) { Text($0.rawValue).tag($0) }
             }
             .pickerStyle(.segmented)
             .help("Intervals the provider does not serve are built from finer bars")
 
-            Picker("Style", selection: $model.data.chart.style) {
+            Picker("Style", selection: chart.style) {
                 ForEach(ChartStyle.allCases) { Text($0.rawValue).tag($0) }
             }
             .frame(width: 130)
             if settings.style == .renko {
-                TextField("Box", value: Binding(get: { model.data.chart.renkoBox.flatMap { $0 > 0 ? $0 : nil } },
-                                                set: { model.data.chart.renkoBox = $0 }),
+                TextField("Box", value: Binding(get: { settings.renkoBox.flatMap { $0 > 0 ? $0 : nil } },
+                                                set: { chart.wrappedValue.renkoBox = $0 }),
                           format: .number, prompt: Text(computed.box.map { "ATR \(Fmt.price($0))" } ?? "ATR"))
                     .frame(width: 90)
                     .help("Brick size in price. Empty: the 14-bar average true range")
             } else if settings.style == .kagi {
-                TextField("Reversal %", value: Binding(get: { model.data.chart.kagiPercent }, set: { model.data.chart.kagiPercent = $0 }),
+                TextField("Reversal %", value: chart.kagiPercent,
                           format: .number, prompt: Text("4 %"))
                     .frame(width: 70)
                     .help("The line turns when the close moves back this many percent from its extreme")
             }
 
             Menu {
-                Toggle("Volume", isOn: $model.data.chart.showVolume)
+                Toggle("Volume", isOn: chart.showVolume)
                 Divider()
-                ForEach($model.data.chart.specs) { $spec in Toggle(spec.label, isOn: $spec.visible) }
+                ForEach(chart.specs) { $spec in Toggle(spec.label, isOn: $spec.visible) }
                 Divider()
                 Menu("Add") {
                     ForEach(IndicatorKind.allCases) { k in
                         Button(k.rawValue) {
-                            model.data.chart.specs.append(IndicatorSpec(kind: k))
+                            chart.wrappedValue.specs.append(IndicatorSpec(kind: k))
                             inspectorTab = "indicators"
                             showContext = true
                         }
@@ -324,6 +345,21 @@ struct ChartScreen: View {
                 }
                 Button("Edit Indicators…") { inspectorTab = "indicators"; showContext = true }
                 Button("Triggers…") { inspectorTab = "triggers"; showContext = true }
+                Divider()
+                Toggle("Own Setup for \(instrument.symbol)", isOn: Binding(get: { model.hasOwnSetup(instrument.id) },
+                                                                          set: { model.setOwnSetup($0, for: instrument.id) }))
+                    .help("Keep separate indicators, triggers and style for this symbol")
+                Menu("Apply Setup") {
+                    ForEach(model.data.chartSetups) { s in Button(s.name) { model.apply(s, to: instrument.id) } }
+                    if model.data.chartSetups.isEmpty { Text("No saved setups yet") }
+                    if !model.data.chartSetups.isEmpty {
+                        Divider()
+                        Menu("Delete Setup") {
+                            ForEach(model.data.chartSetups) { s in Button(s.name, role: .destructive) { model.data.chartSetups.removeAll { $0.id == s.id } } }
+                        }
+                    }
+                }
+                Button("Save Setup As…") { setupName = ""; savingSetup = true }
             } label: { Label("Indicators", systemImage: "waveform.path.ecg") }
 
             Menu {
@@ -763,6 +799,15 @@ struct ChartScreen: View {
     }
 
     @State var dragStart: Int?
+
+    /// Edit → Undo for chart changes: indicators, triggers, style, interval.
+    func registerUndo(_ old: ChartSettings, _ new: ChartSettings) {
+        guard old != new, let um = undoManager else { return }
+        let id = instrument.id
+        // An undo sets the old value back, which lands here again: that registration becomes the redo.
+        um.registerUndo(withTarget: model) { m in m.setChart(old, for: id) }
+        um.setActionName("Chart Change")
+    }
 
     // MARK: drawings
 

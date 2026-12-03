@@ -110,6 +110,35 @@ final class AppModel {
         return secrets.exists(account: id + "." + field)
     }
 
+    // MARK: chart setups
+
+    /// The chart setup a symbol is shown with: its own, or the general one.
+    func chart(for id: String?) -> ChartSettings { data.chart(for: id) }
+
+    func setChart(_ c: ChartSettings, for id: String?) { data.setChart(c, for: id) }
+
+    func chartBinding(_ id: String?) -> Binding<ChartSettings> {
+        Binding(get: { self.chart(for: id) }, set: { self.setChart($0, for: id) })
+    }
+
+    func hasOwnSetup(_ id: String) -> Bool { data.symbolCharts[id] != nil }
+
+    /// On: the symbol keeps its own indicators, triggers and style, starting from the general ones.
+    /// Off: it goes back to the general setup.
+    func setOwnSetup(_ on: Bool, for id: String) { data.setOwnSetup(on, for: id) }
+
+    /// Applies a saved setup to a symbol's chart, keeping the interval it is on.
+    func apply(_ setup: NamedChartSetup, to id: String?) {
+        var c = setup.chart
+        c.interval = chart(for: id).interval
+        setChart(c, for: id)
+    }
+
+    var selectedInstrumentID: String? {
+        if case .instrument(let id) = selection { return id }
+        return nil
+    }
+
     // MARK: instruments
 
     var allItems: [WatchItem] { data.watchlists.flatMap(\.items) }

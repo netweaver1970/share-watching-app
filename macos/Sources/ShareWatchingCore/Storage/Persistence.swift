@@ -51,6 +51,18 @@ public struct ChartSettings: Codable, Hashable, Sendable {
     }
 }
 
+/// A saved chart setup (indicators, triggers, style, interval) to apply to any symbol.
+public struct NamedChartSetup: Codable, Hashable, Identifiable, Sendable {
+    public var id: UUID
+    public var name: String
+    public var chart: ChartSettings
+    public init(id: UUID = UUID(), name: String, chart: ChartSettings) {
+        self.id = id
+        self.name = name
+        self.chart = chart
+    }
+}
+
 public struct AppData: Codable, Sendable {
     public var providers: [ProviderConfiguration]
     public var activeProviderID: String
@@ -81,6 +93,11 @@ public struct AppData: Codable, Sendable {
     public var planRemindedMonth: String?
     /// Chart drawings by Instrument.id.
     public var drawings: [String: [Drawing]] = [:]
+    /// Symbols with a chart setup of their own, by Instrument.id (the rest use `chart`).
+    public var symbolCharts: [String: ChartSettings] = [:]
+    public var chartSetups: [NamedChartSetup] = []
+    /// Chart windows open at the last quit (an instrument id, or "@follow"), reopened at launch.
+    public var chartWindows: [String] = []
 
     public static var initial: AppData {
         let demo = ProviderConfiguration(id: "demo", kind: ProviderRegistry.demo, name: "Demo (synthetic)")
@@ -119,6 +136,22 @@ extension AppData {
         planLog = (try? c.decodeIfPresent([PlanMonth].self, forKey: .planLog)) ?? []
         planRemindedMonth = try c.decodeIfPresent(String.self, forKey: .planRemindedMonth)
         drawings = (try? c.decodeIfPresent([String: [Drawing]].self, forKey: .drawings)) ?? [:]
+        symbolCharts = (try? c.decodeIfPresent([String: ChartSettings].self, forKey: .symbolCharts)) ?? [:]
+        chartSetups = (try? c.decodeIfPresent([NamedChartSetup].self, forKey: .chartSetups)) ?? []
+        chartWindows = (try? c.decodeIfPresent([String].self, forKey: .chartWindows)) ?? []
+    }
+
+    /// The chart setup a symbol is shown with: its own, or the general one.
+    public func chart(for id: String?) -> ChartSettings { id.flatMap { symbolCharts[$0] } ?? chart }
+
+    /// Writes to the symbol's own setup when it has one, else to the general setup.
+    public mutating func setChart(_ c: ChartSettings, for id: String?) {
+        if let id, symbolCharts[id] != nil { symbolCharts[id] = c } else { chart = c }
+    }
+
+    /// On: the symbol keeps its own setup, starting from the general one. Off: back to the general.
+    public mutating func setOwnSetup(_ on: Bool, for id: String) {
+        symbolCharts[id] = on ? (symbolCharts[id] ?? chart) : nil
     }
 
     public func costInfo(for inst: Instrument) -> InstrumentCostInfo { costInfo[inst.id] ?? InstrumentCostInfo() }

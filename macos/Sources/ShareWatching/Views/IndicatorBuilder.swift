@@ -7,15 +7,16 @@ import SwiftUI
 struct IndicatorBuilder: View {
     @Environment(AppModel.self) private var model
     @State private var selection: UUID?
+    @Binding var chart: ChartSettings
     var instrument: Instrument?
 
     var body: some View {
         @Bindable var model = model
-        let specs = model.data.chart.specs
+        let specs = chart.specs
         VStack(alignment: .leading, spacing: 10) {
             Text("Indicators").font(.title3.bold())
             List(selection: $selection) {
-                ForEach($model.data.chart.specs) { $spec in
+                ForEach($chart.specs) { $spec in
                     HStack(spacing: 8) {
                         Toggle("", isOn: $spec.visible).labelsHidden().toggleStyle(.checkbox)
                         RoundedRectangle(cornerRadius: 2).fill(Color(hex: spec.color)).frame(width: 12, height: 12)
@@ -29,8 +30,8 @@ struct IndicatorBuilder: View {
                         Button("Remove", role: .destructive) { remove(spec.id) }
                     }
                 }
-                .onMove { model.data.chart.specs.move(fromOffsets: $0, toOffset: $1) }
-                .onDelete { model.data.chart.specs.remove(atOffsets: $0) }
+                .onMove { chart.specs.move(fromOffsets: $0, toOffset: $1) }
+                .onDelete { chart.specs.remove(atOffsets: $0) }
             }
             .listStyle(.bordered(alternatesRowBackgrounds: true))
             .frame(minHeight: 120, idealHeight: 170, maxHeight: 220)
@@ -51,7 +52,7 @@ struct IndicatorBuilder: View {
             Divider()
             if let i = specs.firstIndex(where: { $0.id == selection }) {
                 ScrollView {
-                    SpecEditor(spec: $model.data.chart.specs[i], instrument: instrument)
+                    SpecEditor(spec: $chart.specs[i], allSpecs: chart.specs, instrument: instrument)
                 }
             } else {
                 Text(specs.isEmpty ? "No indicators. Add one with +." : "Select an indicator to change its settings.")
@@ -69,38 +70,40 @@ struct IndicatorBuilder: View {
         var s = IndicatorSpec(kind: k)
         if k == .fill {
             // Between the first two lines on the price chart, or the price and the first one.
-            let lines = model.data.chart.specs.filter { $0.kind.overlay && !$0.lineNames.isEmpty }
+            let lines = chart.specs.filter { $0.kind.overlay && !$0.lineNames.isEmpty }
             let a: TriggerOperand = lines.count > 1 ? .line(spec: lines[0].id, index: 0) : .price(.close)
             let b: TriggerOperand = lines.count > 1 ? .line(spec: lines[1].id, index: 0) : lines.first.map { .line(spec: $0.id, index: 0) } ?? .value(0)
             s.fill = FillSpec(a: a, b: b)
         }
-        let same = model.data.chart.specs.filter { $0.kind == k }
+        let same = chart.specs.filter { $0.kind == k }
         if !same.isEmpty {
             s.color = palette[same.count % palette.count]
             if k == .movingAverage { s.length = same.contains { $0.length == 200 } ? 20 : 200 }
         }
-        model.data.chart.specs.append(s)
+        chart.specs.append(s)
         selection = s.id
     }
 
     func duplicate(_ id: UUID) {
-        guard let i = model.data.chart.specs.firstIndex(where: { $0.id == id }) else { return }
-        var c = model.data.chart.specs[i]
+        guard let i = chart.specs.firstIndex(where: { $0.id == id }) else { return }
+        var c = chart.specs[i]
         c.id = UUID()
         c.name = ""
-        model.data.chart.specs.insert(c, at: i + 1)
+        chart.specs.insert(c, at: i + 1)
         selection = c.id
     }
 
     func remove(_ id: UUID) {
-        model.data.chart.specs.removeAll { $0.id == id }
-        if selection == id { selection = model.data.chart.specs.first?.id }
+        chart.specs.removeAll { $0.id == id }
+        if selection == id { selection = chart.specs.first?.id }
     }
 }
 
 struct SpecEditor: View {
     @Environment(AppModel.self) private var model
     @Binding var spec: IndicatorSpec
+    /// The chart's indicators (a fill picks its lines from them).
+    var allSpecs: [IndicatorSpec] = []
     var instrument: Instrument?
     @State private var levelsText = ""
 
@@ -146,7 +149,7 @@ struct SpecEditor: View {
                 Text("0 = no bands. Bands are volume-weighted standard deviations from the VWAP.").font(.caption).foregroundStyle(.secondary)
             }
             if spec.kind == .fill {
-                let others = model.data.chart.specs.filter { $0.id != spec.id }
+                let others = allSpecs.filter { $0.id != spec.id }
                 let f = Binding(get: { spec.fill ?? FillSpec(a: .price(.close), b: .value(0)) }, set: { spec.fill = $0 })
                 OperandPicker(title: "Between", operand: f.a, specs: others)
                 OperandPicker(title: "And", operand: f.b, specs: others)

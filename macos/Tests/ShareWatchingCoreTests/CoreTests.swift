@@ -918,3 +918,27 @@ final class FakeHTTP: @unchecked Sendable {
         #expect(back.drawings["x:Y"]?.first?.title == "Level 42.00" || back.drawings["x:Y"]?.first?.title == "Level 42,00")
     }
 }
+
+@Suite struct ChartSetupTests {
+    @Test func ownSetupPerSymbol() throws {
+        var d = AppData.initial
+        d.chart.specs = [IndicatorSpec(kind: .rsi)]
+        d.setOwnSetup(true, for: "A")
+        // A starts from the general setup, then changes on its own.
+        var a = d.chart(for: "A")
+        a.specs.append(IndicatorSpec(kind: .macd))
+        d.setChart(a, for: "A")
+        #expect(d.chart(for: "A").specs.count == 2)
+        #expect(d.chart(for: "B").specs.count == 1)
+        #expect(d.chart.specs.count == 1)
+        // B has no setup of its own: its changes go to the general one.
+        var b = d.chart(for: "B")
+        b.style = .renko
+        d.setChart(b, for: "B")
+        #expect(d.chart.style == .renko && d.chart(for: "A").style == .candles)
+        let back = try JSONDecoder.app.decode(AppData.self, from: JSONEncoder.app.encode(d))
+        #expect(back.chart(for: "A").specs.count == 2)
+        d.setOwnSetup(false, for: "A")
+        #expect(d.chart(for: "A").specs.count == 1)
+    }
+}
