@@ -602,12 +602,39 @@ extension AppModel {
         data.tariffs.first { $0.id == data.plan?.tariffID } ?? data.activeTariff
     }
 
-    /// This month's orders for `cash`, from the target mix (Rebalance) and live prices, falling
-    /// back to `fallbackPrices` (last closes) where there is no quote.
+    // MARK: target mix
+
+    /// The groups decide the target mix once a group with ETFs has a target; otherwise the per-ETF
+    /// targets do (a target on cash alone, mid-setup, leaves them in charge).
+    var groupTargetsActive: Bool { data.allocation.contains { $0.target > 0 && !$0.members.isEmpty } }
+
+    /// New money over the groups, then over each group's ETFs. The new money is taken to be on the
+    /// cash account already where it holds that much, so it isn't counted twice. `canBuy`: ETFs that
+    /// can be bought (nil: all).
+    func groupRebalance(cash newCash: Double, canBuy: Set<String>? = nil) -> GroupRebalance {
+        let balance = cashBalances.base ?? 0
+        let onAccount = max(0, min(balance, newCash))
+        return Allocation.rebalance(groups: data.allocation, values: holdingValues(), cash: balance - onAccount,
+                                    newCash: newCash, minOrder: data.rebalanceMinOrder, canBuy: canBuy)
+    }
+
+    /// Target per ETF in percent: implied by the groups when they have targets, else as set per ETF.
+    var effectiveTargets: [String: Double] {
+        groupTargetsActive ? groupRebalance(cash: 0).targets : data.targets
+    }
+
+    /// This month's orders for `cash`, from the target mix (the groups, or the per-ETF targets) and
+    /// live prices, falling back to `fallbackPrices` (last closes) where there is no quote.
     func planOrders(cash: Double, fallbackPrices: [String: Double] = [:]) -> [PlanOrder] {
         guard let plan = data.plan else { return [] }
-        let values = holdingValues()
-        let ids = data.targets.filter { $0.value > 0 }.map(\.key)
+        var groups: GroupRebalance?
+        if groupTargetsActive {
+            // Only ETFs with a price can be bought; the others' share goes to the rest of the group or the other groups.
+            let members = Set(data.allocation.flatMap(\.members))
+            let priced = Set(members.filter { quotes[$0]?.price != nil || fallbackPrices[$0] != nil })
+            groups = groupRebalance(cash: cash, canBuy: priced)
+        }
+        let ids = groups.map { $0.lines.filter { $0.buy > 0 }.map(\.id) } ?? data.targets.filter { $0.value > 0 }.map(\.key)
         var instruments: [String: Instrument] = [:], prices: [String: Double] = [:], fx: [String: Double] = [:]
         for id in ids {
             instruments[id] = instrument(id)
@@ -616,6 +643,11 @@ extension AppModel {
             fx[id] = f
             prices[id] = (quotes[id]?.price ?? fallbackPrices[id]).map { $0 * f }
         }
+        if let groups {
+            return PlanEngine.orders(cash: cash, lines: groups.lines, instruments: instruments, prices: prices,
+                                     tariff: planTariff, info: { self.data.costInfo(for: $0) }, wholeUnits: plan.wholeUnits, fx: fx)
+        }
+        let values = holdingValues()
         let holdings = Set(ids).union(values.keys).map { RebalanceHolding(id: $0, value: values[$0] ?? 0, target: data.targets[$0] ?? 0) }
         return PlanEngine.orders(cash: cash, holdings: holdings, instruments: instruments, prices: prices,
                                  tariff: planTariff, info: { self.data.costInfo(for: $0) },
@@ -710,7 +742,12 @@ extension AppModel {
     func advisorSnapshot(contexts: [String: MarketContext] = [:], now: Date = .now) -> AdvisorSnapshot {
         let values = holdingValues()
         let base = baseLedgerPositions
-        let ids = Set(values.keys).union(data.targets.filter { $0.value > 0 }.keys)
+        // The groups as they are now (nothing invested yet), and what the cash to invest would buy.
+        let groupNow = groupTargetsActive ? groupRebalance(cash: 0) : nil
+        let priced = Set(data.allocation.flatMap(\.members).filter { quotes[$0]?.price != nil || contexts[$0]?.price != nil })
+        let groupPlan = groupTargetsActive ? groupRebalance(cash: data.profile.cashToInvest, canBuy: priced) : nil
+        let targets = groupPlan?.targets ?? data.targets
+        let ids = Set(values.keys).union(targets.filter { $0.value > 0 }.keys)
         let cal = Calendar.utcGregorian
         let year = cal.component(.year, from: now)
         // Tax is in euro, whatever the base currency.
@@ -731,7 +768,7 @@ extension AppModel {
             let native = quotes[id]?.price ?? contexts[id]?.price
             var h = AdvisorHolding(id: id, symbol: inst.symbol, name: inst.name, currency: inst.currency,
                                    units: pos?.quantity ?? 0, value: values[id] ?? 0, costBasis: pos?.costBasis ?? 0,
-                                   target: data.targets[id] ?? 0, price: native,
+                                   target: targets[id] ?? 0, price: native,
                                    basePrice: native.flatMap { toBase($0, inst.currency) },
                                    fromHigh52: contexts[id]?.fromHigh52, fromSMA200: contexts[id]?.fromSMA200)
             if !euro.missing.contains(id), let lots = euroLedger?.openLots[id], !lots.isEmpty, let n = native,
@@ -748,11 +785,20 @@ extension AppModel {
             missed = PlanEngine.months(p, through: now).dropFirst().filter { !done.contains($0) }.count
         }
         let watch = knownInstruments.filter { !ids.contains($0.id) }.map { $0.name.isEmpty ? $0.symbol : "\($0.symbol) — \($0.name)" }
-        return AdvisorSnapshot(date: now, baseCurrency: data.baseCurrency, holdings: holdings, watchlist: watch,
+        var snapshot = AdvisorSnapshot(date: now, baseCurrency: data.baseCurrency, holdings: holdings, watchlist: watch,
                                minOrder: data.rebalanceMinOrder, broker: planTariff.name,
                                planMonthly: data.plan.flatMap { $0.enabled ? $0.monthly : nil }, planDue: planDue,
                                planMissedMonths: missed, taxYear: year, taxRate: data.taxRules.rate, taxHeadroom: headroom,
                                cashBalance: cashBalances.hasAccount ? cashBalances.base : nil)
+        if let groupPlan, let groupNow {
+            snapshot.groups = groupNow.groups.map {
+                AdvisorGroup(name: $0.name, value: $0.value, weight: $0.weight, target: $0.target,
+                             members: $0.members.map(\.id), buyable: $0.buyable,
+                             ungrouped: $0.id == Allocation.unassignedID)
+            }
+            snapshot.groupBuys = Dictionary(groupPlan.lines.map { ($0.id, $0.buy) }, uniquingKeysWith: { a, _ in a })
+        }
+        return snapshot
     }
 
     func hasLLMKey(_ k: LLMKind) -> Bool {

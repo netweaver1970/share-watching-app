@@ -208,6 +208,12 @@ struct RebalanceView: View {
                         Label("Enter target weights to get buy suggestions.", systemImage: "info.circle").font(.caption).foregroundStyle(.secondary)
                     }
                 }
+                if model.data.allocation.contains(where: { $0.target > 0 }) {
+                    Label("Your groups have targets, but none of the groups with a target holds an ETF yet, so this page still uses the targets per ETF. Add ETFs to the groups on Portfolio → Allocation.", systemImage: "info.circle")
+                        .font(.caption).foregroundStyle(.orange)
+                }
+                Text("You can also rebalance over your own groups (US shares, Europe, gold, cash…): give them a target share on Portfolio → Allocation, and this page and the monthly plan follow them.")
+                    .font(.caption).foregroundStyle(.secondary)
                 Text("Values use live prices. Buying whole units leaves some cash over; order costs use \(tariff.name)'s tariff. Not financial advice.")
                     .font(.caption).foregroundStyle(.secondary)
             }

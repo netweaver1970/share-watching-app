@@ -134,3 +134,90 @@ import Testing
         #expect(g[1].name == "" && g[1].members.isEmpty)
     }
 }
+
+/// New money over the groups, then over each group's ETFs.
+@Suite struct GroupRebalanceTests {
+    func near(_ a: Double, _ b: Double) -> Bool { abs(a - b) < 1e-6 }
+
+    let groups = [
+        AllocationGroup(id: "us", name: "US", target: 30, members: ["SPY"]),
+        AllocationGroup(id: "eu", name: "Europe", target: 30, members: ["EU1", "EU2"]),
+        AllocationGroup(id: "asia", name: "Asia", target: 20),
+        AllocationGroup(id: "cash", name: "Cash", target: 20, includesCash: true, outside: 2000),
+    ]
+
+    @Test func moneyGoesToBuyableGroupsThenTheirETFs() {
+        // US 3000, Europe 1000 + 0, Asia empty, cash 2000 + 1000.
+        let p = Allocation.rebalance(groups: groups, values: ["SPY": 3000, "EU1": 1000], cash: 1000, newCash: 2000)
+        let g = Dictionary(uniqueKeysWithValues: p.groups.map { ($0.id, $0) })
+        // All the money is invested, in Europe only (US is already above Europe's share relative to target).
+        #expect(near(g["us"]!.buy + g["eu"]!.buy, 2000))
+        #expect(near(g["eu"]!.buy, 2000) && near(g["us"]!.buy, 0))
+        #expect(!g["asia"]!.buyable && !g["cash"]!.buyable && near(g["cash"]!.buy, 0))
+        // Within Europe, the empty ETF first: EU2 gets 1500, EU1 500 (both end at 1500).
+        let eu = Dictionary(uniqueKeysWithValues: g["eu"]!.members.map { ($0.id, $0) })
+        #expect(near(eu["EU2"]!.buy, 1500) && near(eu["EU1"]!.buy, 500))
+        // The ETFs share the group's target: 30% of the total, 15% each.
+        #expect(near(p.targets["EU1"]!, 15) && near(p.targets["SPY"]!, 30))
+        #expect(near(p.lines.map(\.buy).reduce(0, +), 2000))
+    }
+
+    @Test func aHoldingInTwoGroupsBelongsToTheFirst() {
+        let g = groups + [AllocationGroup(id: "dup", name: "Dup", target: 10, members: ["SPY"])]
+        let p = Allocation.rebalance(groups: g, values: ["SPY": 3000, "EU1": 1000], cash: 0, newCash: 500)
+        #expect(p.lines.filter { $0.id == "SPY" }.count == 1)
+        #expect(!(p.groups.first { $0.id == "dup" }!.buyable))
+    }
+
+    @Test func ungroupedHoldingsAndCashAreShownNotBought() {
+        let p = Allocation.rebalance(groups: Array(groups.prefix(2)), values: ["SPY": 3000, "EU1": 1000, "X": 500], cash: 300, newCash: 1000)
+        #expect(p.groups.contains { $0.id == Allocation.unassignedID && near($0.value, 500) && near($0.buy, 0) })
+        #expect(p.groups.contains { $0.id == Allocation.cashID && near($0.value, 300) })
+        #expect(near(p.lines.map(\.buy).reduce(0, +), 1000))
+    }
+
+    @Test func nothingToBuyWithoutETFsOrMoney() {
+        let none = Allocation.rebalance(groups: [groups[2], groups[3]], values: [:], cash: 1000, newCash: 1000)
+        #expect(none.lines.isEmpty && none.groups.allSatisfy { $0.buy == 0 })
+        let zero = Allocation.rebalance(groups: groups, values: ["SPY": 3000], cash: 0, newCash: 0)
+        #expect(zero.lines.allSatisfy { $0.buy == 0 })
+    }
+}
+
+extension GroupRebalanceTests {
+    @Test func etfsWithoutAPriceGetNothing() {
+        // EU2 has no price: Europe's money all goes to EU1.
+        let p = Allocation.rebalance(groups: groups, values: ["SPY": 3000, "EU1": 1000], cash: 0, newCash: 2000,
+                                     canBuy: ["SPY", "EU1"])
+        let eu = p.groups.first { $0.id == "eu" }!
+        #expect(near(eu.members.first { $0.id == "EU1" }!.buy, eu.buy) && near(eu.buy, 2000))
+        // No ETF of the group can be bought: the group isn't bought, the money goes elsewhere.
+        let q = Allocation.rebalance(groups: groups, values: ["SPY": 3000, "EU1": 1000], cash: 0, newCash: 2000, canBuy: ["SPY"])
+        #expect(!(q.groups.first { $0.id == "eu" }!.buyable))
+        #expect(near(q.groups.first { $0.id == "us" }!.buy, 2000))
+    }
+
+    @Test func theAdvisorFollowsTheGroups() {
+        // US on target, Europe on target between its two ETFs only as a group: no per-ETF trim or pause.
+        let hs = [AdvisorHolding(id: "SPY", symbol: "SPY", value: 3000, target: 30),
+                  AdvisorHolding(id: "EU1", symbol: "EU1", value: 3000, target: 15),
+                  AdvisorHolding(id: "EU2", symbol: "EU2", value: 0, target: 15)]
+        var s = AdvisorSnapshot(holdings: hs, minOrder: 100, taxYear: 2026)
+        s.groups = [AdvisorGroup(name: "US", value: 3000, weight: 30, target: 30, members: ["SPY"], buyable: true),
+                    AdvisorGroup(name: "Europe", value: 3000, weight: 30, target: 30, members: ["EU1", "EU2"], buyable: true),
+                    AdvisorGroup(name: "Asia", value: 0, weight: 0, target: 20, members: [], buyable: false),
+                    AdvisorGroup(name: "Cash", value: 4000, weight: 40, target: 20, members: [], buyable: false),
+                    AdvisorGroup(name: "Not in a group", value: 2000, weight: 20, target: 0, members: [], buyable: false, ungrouped: true)]
+        s.groupBuys = ["SPY": 500, "EU2": 500]
+        var p = InvestorProfile()
+        p.cashToInvest = 1000
+        let r = AdvisorRules.suggestions(s, profile: p)
+        let buys = r.filter { $0.action == .buy && $0.symbol != nil }
+        #expect(Set(buys.compactMap(\.symbol)) == ["SPY", "EU2"])
+        #expect(!r.contains { $0.symbol == "EU1" && ($0.action == .hold || $0.action == .sell) })
+        #expect(r.contains { $0.title.hasPrefix("Asia is") && $0.reason.contains("no ETF") })
+        #expect(r.contains { $0.title.hasPrefix("Cash is") && $0.action == .review })
+        #expect(r.contains { $0.title.hasPrefix("Not in a group") && $0.reason.contains("Put it in a group") })
+        #expect(s.hasTargets)
+    }
+}

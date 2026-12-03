@@ -29,7 +29,7 @@ struct ContentView: View {
             case .alerts:
                 AlertsView()
             case .rebalance:
-                RebalanceView()
+                if model.groupTargetsActive { GroupRebalanceView() } else { RebalanceView() }
             case .compare:
                 CompareView()
             case .backtest:

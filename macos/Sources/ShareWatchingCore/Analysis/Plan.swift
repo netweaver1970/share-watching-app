@@ -133,7 +133,15 @@ public enum PlanEngine {
                               prices: [String: Double], tariff: BrokerTariff,
                               info: (Instrument) -> InstrumentCostInfo, wholeUnits: Bool, minOrder: Double,
                               fx: [String: Double] = [:]) -> [PlanOrder] {
-        let lines = Rebalancer.plan(holdings, cash: cash, minOrder: minOrder)
+        orders(cash: cash, lines: Rebalancer.plan(holdings, cash: cash, minOrder: minOrder), instruments: instruments,
+               prices: prices, tariff: tariff, info: info, wholeUnits: wholeUnits, fx: fx)
+    }
+
+    /// Orders for buy amounts already worked out (per ETF, e.g. from the groups' rebalance).
+    public static func orders(cash: Double, lines: [RebalanceLine], instruments: [String: Instrument],
+                              prices: [String: Double], tariff: BrokerTariff,
+                              info: (Instrument) -> InstrumentCostInfo, wholeUnits: Bool,
+                              fx: [String: Double] = [:]) -> [PlanOrder] {
         func cost(_ inst: Instrument, _ amount: Double) -> OrderCost {
             CostCalculator.cost(amount: amount, side: .buy, symbol: inst.symbol, currency: inst.currency, tariff: tariff, info: info(inst))
         }

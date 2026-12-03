@@ -86,6 +86,29 @@ public struct AdvisorHolding: Codable, Hashable, Sendable, Identifiable {
 }
 
 /// The facts the advice is based on.
+/// A group of the target allocation, for the advisor: shares are of everything, cash and money held elsewhere included.
+public struct AdvisorGroup: Codable, Hashable, Sendable {
+    public var name: String
+    public var value: Double
+    public var weight: Double
+    public var target: Double
+    /// AdvisorHolding ids of its ETFs.
+    public var members: [String]
+    /// It has ETFs to buy.
+    public var buyable: Bool
+    /// Holdings (or the cash) that are in no group.
+    public var ungrouped: Bool
+    public init(name: String, value: Double, weight: Double, target: Double, members: [String], buyable: Bool, ungrouped: Bool = false) {
+        self.ungrouped = ungrouped
+        self.name = name
+        self.value = value
+        self.weight = weight
+        self.target = target
+        self.members = members
+        self.buyable = buyable
+    }
+}
+
 public struct AdvisorSnapshot: Codable, Hashable, Sendable {
     public var date: Date
     public var baseCurrency: String
@@ -103,6 +126,10 @@ public struct AdvisorSnapshot: Codable, Hashable, Sendable {
     public var taxHeadroom: Double?
     /// Cash on the account (base currency), when the portfolio keeps one.
     public var cashBalance: Double?
+    /// The target allocation's groups, when they hold the target mix (then they, not the holdings' targets, decide).
+    public var groups: [AdvisorGroup]?
+    /// What the cash to invest buys, by holding id, worked out over the groups (with `groups`).
+    public var groupBuys: [String: Double]?
 
     public init(date: Date = .now, baseCurrency: String = "EUR", holdings: [AdvisorHolding], watchlist: [String] = [],
                 minOrder: Double = 250, broker: String = "", planMonthly: Double? = nil, planDue: Bool = false,
@@ -124,7 +151,7 @@ public struct AdvisorSnapshot: Codable, Hashable, Sendable {
     }
 
     public var totalValue: Double { holdings.map(\.value).reduce(0, +) }
-    public var hasTargets: Bool { holdings.contains { $0.target > 0 } }
+    public var hasTargets: Bool { groups?.contains { $0.target > 0 } ?? holdings.contains { $0.target > 0 } }
     public func weight(_ h: AdvisorHolding) -> Double { totalValue > 0 ? h.value / totalValue * 100 : 0 }
     /// Targets scaled to add up to 100.
     public func scaledTarget(_ h: AdvisorHolding) -> Double {
@@ -174,7 +201,7 @@ public enum AdvisorRules {
 
         if !s.hasTargets {
             out.append(.init(action: .info, title: "Set a target mix",
-                             reason: "Without target weights (under Rebalance) the advisor can't tell what is under- or overweight. A target mix is also what the monthly plan buys towards.",
+                             reason: "Without target weights (groups with a target share on Portfolio → Allocation, or per ETF under Rebalance) the advisor can't tell what is under- or overweight. A target mix is also what the monthly plan buys towards.",
                              priority: 0))
         }
         if s.planDue {
@@ -194,8 +221,20 @@ public enum AdvisorRules {
                              priority: 3))
         }
 
-        // New cash: buy towards the target mix, the most underweight first.
-        if p.cashToInvest >= max(1, s.minOrder), s.hasTargets {
+        // New cash: buy towards the target mix, the most underweight first. With groups, the
+        // groups' plan decides (the same as the Rebalance page and the monthly plan).
+        if p.cashToInvest >= max(1, s.minOrder), s.hasTargets, let groups = s.groups {
+            for h in s.holdings {
+                guard let buy = s.groupBuys?[h.id], buy > 0.005 else { continue }
+                let g = groups.first { $0.members.contains(h.id) }
+                let units = h.basePrice.flatMap { $0 > 0 ? (buy / $0).rounded(.down) : nil }
+                out.append(.init(action: .buy, symbol: h.symbol, amount: buy, units: units,
+                                 title: "Buy \(money(buy, ccy)) of \(h.symbol)",
+                                 reason: g.map { "For \($0.name): \(pct($0.weight)) of everything now against a target of \(pct($0.target)). New money goes to the groups furthest below target first, then within a group to its ETFs." }
+                                     ?? "Towards your groups' targets.",
+                                 priority: 2))
+            }
+        } else if p.cashToInvest >= max(1, s.minOrder), s.hasTargets {
             let lines = Rebalancer.plan(s.holdings.map { RebalanceHolding(id: $0.id, value: $0.value, target: $0.target) },
                                         cash: p.cashToInvest, minOrder: s.minOrder)
             for l in lines where l.buy > 0 {
@@ -208,8 +247,41 @@ public enum AdvisorRules {
             }
         }
 
-        // Drift without new cash.
-        if s.hasTargets, total > 0 {
+        // Drift without new cash: per group when the groups hold the target mix.
+        if let groups = s.groups, s.hasTargets {
+            for g in groups where g.target > 0 || g.value > 0 {
+                let d = g.weight - g.target
+                guard abs(d) > p.driftBand else { continue }
+                let gap = abs(d) / 100 * groups.map(\.value).reduce(0, +)
+                if g.ungrouped {
+                    out.append(.init(action: .review, amount: g.value,
+                                     title: "\(g.name): \(pct(g.weight)) of everything",
+                                     reason: "This counts towards no target. Put it in a group on Portfolio → Allocation (or make a group for it), so the mix accounts for it.",
+                                     priority: 4))
+                } else if d < 0 {
+                    out.append(.init(action: .buy, amount: gap,
+                                     title: "\(g.name) is \(pct(-d)) under target",
+                                     reason: "\(pct(g.weight)) of everything against \(pct(g.target)). "
+                                         + (g.buyable ? "Point the next buys at it; about \(money(gap, ccy)) would close the gap."
+                                                      : "It has no ETF to buy: add one to the group, or top it up outside the app."),
+                                     priority: 3))
+                } else if !g.buyable {
+                    out.append(.init(action: .review, amount: gap,
+                                     title: "\(g.name) is \(pct(d)) over target",
+                                     reason: "\(pct(g.weight)) of everything against \(pct(g.target)). Investing about \(money(gap, ccy)) of it in the groups below target restores the mix.",
+                                     priority: 4))
+                } else if p.avoidSelling {
+                    out.append(.init(action: .hold,
+                                     title: "Pause buying \(g.name) (\(pct(d)) over target)",
+                                     reason: "\(pct(g.weight)) of everything against \(pct(g.target)). New money to the other groups brings it back without selling, so no tax or extra fees.",
+                                     priority: 4))
+                } else {
+                    out.append(.init(action: .sell, amount: gap, title: "Trim \(g.name)",
+                                     reason: "\(pct(g.weight)) of everything against \(pct(g.target)). Selling about \(money(gap, ccy)) restores the mix; count the stock exchange tax, fees and possibly capital gains tax.",
+                                     priority: 4))
+                }
+            }
+        } else if s.hasTargets, total > 0 {
             for h in s.holdings where h.target > 0 || h.value > 0 {
                 let w = s.weight(h), t = s.scaledTarget(h), d = w - t
                 guard abs(d) > p.driftBand else { continue }
@@ -314,6 +386,7 @@ public enum AdvisorPrompt {
      "actions": [{"action": "buy|sell|hold|review", "symbol": "SYMBOL or null", "amount": number or null,
                   "units": number or null, "title": "short imperative", "reason": "why, in one or two sentences"}],
      "cautions": ["risks or things to check"]}
+    When the snapshot has "groups", they hold the target mix: judge under- and overweight per group (shares of everything, cash and money held elsewhere included), not per holding; "groupBuys" is where the cash to invest would go.
     Keep it to at most 6 actions, most important first. These are suggestions; the investor decides.
     """
 

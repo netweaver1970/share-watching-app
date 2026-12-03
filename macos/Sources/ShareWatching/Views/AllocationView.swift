@@ -367,3 +367,115 @@ struct GroupEditor: View {
         model.knownInstruments.sorted { (values[$0.id] ?? -1, $1.symbol) > (values[$1.id] ?? -1, $0.symbol) }
     }
 }
+
+/// The Rebalance page when the groups hold the target mix: new money over the groups, then over
+/// each group's ETFs. Nothing is sold.
+struct GroupRebalanceView: View {
+    @Environment(AppModel.self) private var model
+    @AppStorage("rebalanceCash") private var cash: Double = 1_000
+
+    var body: some View {
+        @Bindable var model = model
+        let plan = model.groupRebalance(cash: cash)
+        let tariff = model.data.activeTariff
+        let s = model.baseSign + " "
+        let empty = plan.groups.filter { !$0.buyable && $0.target > 0 && $0.drift < 0 && !isCashOrElsewhere($0.id) }
+        ScrollView {
+            VStack(alignment: .leading, spacing: 14) {
+                Text("Rebalance").font(.title2.bold())
+                Text("New money goes to the groups furthest below their target share, and within a group to its ETFs, which share the group's target equally. Cash and money held elsewhere count in the total but aren't bought, and nothing is sold (selling costs stock exchange tax, commission and possibly capital gains tax).")
+                    .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                HStack(spacing: 18) {
+                    HStack {
+                        Text("New cash \(model.baseSign)")
+                        TextField("", value: $cash, format: .number).frame(width: 100)
+                    }
+                    HStack {
+                        Text("Skip orders below \(model.baseSign)")
+                        TextField("", value: $model.data.rebalanceMinOrder, format: .number).frame(width: 70)
+                    }
+                    Picker("Broker", selection: $model.data.activeTariffID) {
+                        ForEach(model.data.tariffs) { Text($0.name).tag($0.id) }
+                    }
+                    .frame(width: 220)
+                    Spacer()
+                    Button("Change the Groups…") {
+                        UserDefaults.standard.set("allocation", forKey: "portfolioPane")
+                        model.selection = .portfolio
+                    }
+                }
+                Grid(alignment: .trailing, horizontalSpacing: 16, verticalSpacing: 6) {
+                    GridRow {
+                        Text("Group / ETF").gridColumnAlignment(.leading)
+                        Text("Value"); Text("Now"); Text("Target"); Text("Drift"); Text("Buy"); Text("≈ Units"); Text("Order cost"); Text("After")
+                    }
+                    .font(.caption.bold()).foregroundStyle(.secondary)
+                    Divider()
+                    ForEach(plan.groups) { g in
+                        GridRow {
+                            Text(g.name.isEmpty ? "Unnamed" : g.name).bold().gridColumnAlignment(.leading)
+                            Text(s + Fmt.money(g.value))
+                            Text(pct(g.weight))
+                            Text(g.id == Allocation.unassignedID || g.id == Allocation.cashID ? "—" : pct(g.target))
+                            Text(points(g.drift)).foregroundStyle(abs(g.drift) >= 5 ? .orange : .secondary)
+                            Text(g.buy > 0.005 ? s + Fmt.money(g.buy) : g.buyable ? "—" : "not bought")
+                                .foregroundStyle(g.buyable ? .primary : .secondary).bold()
+                            Text(""); Text("")
+                            Text(pct(g.weightAfter))
+                        }
+                        ForEach(g.members) { m in
+                            let inst = model.instrument(m.id)
+                            let price = model.quotes[m.id].flatMap { q in inst.flatMap { model.toBase(q.price, $0.currency) } }
+                            GridRow {
+                                Text("    " + (inst?.symbol ?? m.id)).gridColumnAlignment(.leading)
+                                Text(s + Fmt.money(m.value))
+                                Text(pct(m.weight)).foregroundStyle(.secondary)
+                                Text(pct(m.target)).foregroundStyle(.secondary)
+                                Text("")
+                                Text(m.buy > 0.005 ? s + Fmt.money(m.buy) : "—")
+                                Text(price.map { m.buy > 0.005 && $0 > 0 ? (m.buy / $0).formatted(.number.precision(.fractionLength(1))) : "—" } ?? "—")
+                                Text(orderCost(m.buy, inst, tariff))
+                                Text("")
+                            }
+                            .font(.callout)
+                        }
+                    }
+                }
+                .monospacedDigit()
+                VStack(alignment: .leading, spacing: 4) {
+                    ForEach(empty) { g in
+                        let listed = !(model.data.allocation.first { $0.id == g.id }?.members.isEmpty ?? true)
+                        Label(listed ? "\(g.name) is below target, but its ETFs count in an earlier group: a holding belongs to the first group that lists it."
+                                     : "\(g.name) is below target but has no ETF: add one to the group to buy it.", systemImage: "info.circle")
+                            .foregroundStyle(.orange)
+                    }
+                    if plan.groups.allSatisfy({ !$0.buyable }) {
+                        Label("No group has an ETF to buy yet: add holdings to the groups on Portfolio → Allocation.", systemImage: "info.circle")
+                            .foregroundStyle(.orange)
+                    }
+                    Text("The monthly plan buys towards the same groups. Values use live prices; buying whole units leaves some cash over; order costs use \(tariff.name)'s tariff. Not financial advice.")
+                        .foregroundStyle(.secondary)
+                }
+                .font(.caption)
+            }
+            .padding(16)
+        }
+        .navigationTitle("Rebalance")
+    }
+
+    func isCashOrElsewhere(_ id: String) -> Bool {
+        if id == Allocation.cashID || id == Allocation.unassignedID { return true }
+        guard let g = model.data.allocation.first(where: { $0.id == id }) else { return false }
+        return g.includesCash || g.outside != 0
+    }
+
+    func orderCost(_ amount: Double, _ inst: Instrument?, _ tariff: BrokerTariff) -> String {
+        guard amount > 0.005, let inst else { return "—" }
+        let c = CostCalculator.cost(amount: amount, side: .buy, symbol: inst.symbol, currency: inst.currency,
+                                    tariff: tariff, info: model.data.costInfo(for: inst))
+        return (c.complete ? model.baseSign + " " : "≥ " + model.baseSign + " ") + Fmt.money(c.total)
+    }
+
+    func pct(_ v: Double) -> String { v.formatted(.number.precision(.fractionLength(1))) + "%" }
+    func points(_ v: Double) -> String { (v >= 0 ? "+" : "−") + abs(v).formatted(.number.precision(.fractionLength(1))) + " pt" }
+}

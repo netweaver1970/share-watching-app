@@ -235,3 +235,86 @@ public enum Allocation {
         return out
     }
 }
+
+// MARK: - Rebalancing over the groups
+
+/// One group in a rebalance with new money: what it gets, and how that is split over its ETFs.
+public struct GroupRebalanceLine: Hashable, Identifiable, Sendable {
+    public var id: String
+    public var name: String
+    public var value: Double
+    /// Percent of the total now, and the target (scaled), as on the Allocation pane.
+    public var weight: Double
+    public var target: Double
+    public var buy: Double
+    public var weightAfter: Double
+    /// The group has ETFs to buy (cash, money held elsewhere and empty groups can't be bought).
+    public var buyable: Bool
+    /// The group's ETFs and what each gets.
+    public var members: [RebalanceLine]
+    public var drift: Double { weight - target }
+}
+
+public struct GroupRebalance: Sendable {
+    public var groups: [GroupRebalanceLine]
+    /// Per ETF, for the orders: weights and targets in percent of the whole total.
+    public var lines: [RebalanceLine]
+    /// Each ETF's share of its group's target (percent of the total): the per-ETF targets the groups imply.
+    public var targets: [String: Double]
+}
+
+extension Allocation {
+    /// New money over the groups first (most underweight first, no selling), then within each group over
+    /// its ETFs, which share the group's target equally. Only groups with ETFs can be bought: cash, money
+    /// held elsewhere and empty groups count in the total but get nothing, so all the money is invested.
+    /// Buys smaller than `minOrder` are dropped and their share goes to the others.
+    /// - Parameter canBuy: the ETFs that can be bought (with a price); nil for all. Others count but get nothing.
+    public static func rebalance(groups allGroups: [AllocationGroup], values: [String: Double], cash: Double,
+                                 newCash: Double, minOrder: Double = 0, canBuy: Set<String>? = nil) -> GroupRebalance {
+        let r = compute(groups: allGroups, values: values, cash: cash)
+        var seen: Set<String> = [unassignedID, cashID]
+        let groups = allGroups.filter { seen.insert($0.id).inserted }
+        // The ETFs each group owns: a holding listed twice belongs to the first group, as on the pane.
+        var taken = Set<String>(), owned: [String: [String]] = [:]
+        for g in groups {
+            owned[g.id] = g.members.filter { taken.insert($0).inserted }
+        }
+        let byID = Dictionary(uniqueKeysWithValues: r.lines.map { ($0.id, $0) })
+        func purchasable(_ id: String) -> Bool { canBuy?.contains(id) ?? true }
+        let buyable = Set(groups.filter { (owned[$0.id] ?? []).contains(where: purchasable) }.map(\.id))
+        // Unbuyable lines take part with a target of 0: they count in the values, not in the buying.
+        let holdings = r.lines.map { RebalanceHolding(id: $0.id, value: $0.value, target: buyable.contains($0.id) ? $0.target : 0) }
+        let plan = buyable.isEmpty || newCash <= 0 ? [] : Rebalancer.plan(holdings, cash: newCash, minOrder: minOrder)
+        let buys = Dictionary(uniqueKeysWithValues: plan.map { ($0.id, $0.buy) })
+        let after = r.total + buys.values.reduce(0, +)
+        func pct(_ v: Double, _ of: Double) -> Double { of > 0 ? v / of * 100 : 0 }
+
+        var out: [GroupRebalanceLine] = [], lines: [RebalanceLine] = [], targets: [String: Double] = [:]
+        for g in groups {
+            guard let l = byID[g.id] else { continue }
+            let members = owned[g.id] ?? []
+            let b = buys[g.id] ?? 0
+            let each = members.isEmpty ? 0 : l.target / Double(members.count)
+            var split: [String: Double] = [:]
+            if b > 0 {
+                for m in Rebalancer.plan(members.filter(purchasable).map { RebalanceHolding(id: $0, value: values[$0] ?? 0, target: 1) }, cash: b, minOrder: minOrder) {
+                    split[m.id] = m.buy
+                }
+            }
+            let ml = members.map { id -> RebalanceLine in
+                let v = values[id] ?? 0, buy = split[id] ?? 0
+                return RebalanceLine(id: id, value: v, weight: pct(v, r.total), target: each, buy: buy, weightAfter: pct(v + buy, after))
+            }
+            for id in members { targets[id] = each }
+            lines += ml
+            out.append(GroupRebalanceLine(id: g.id, name: g.name, value: l.value, weight: l.weight, target: l.target, buy: b,
+                                          weightAfter: pct(l.value + b, after), buyable: buyable.contains(g.id), members: ml))
+        }
+        // Holdings and cash in no group: shown, never bought.
+        for l in r.lines where l.id == unassignedID || l.id == cashID {
+            out.append(GroupRebalanceLine(id: l.id, name: l.name, value: l.value, weight: l.weight, target: 0, buy: 0,
+                                          weightAfter: pct(l.value, after), buyable: false, members: []))
+        }
+        return GroupRebalance(groups: out, lines: lines, targets: targets)
+    }
+}

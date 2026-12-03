@@ -27,7 +27,7 @@ struct PlanView: View {
             .padding(16)
         }
         .navigationTitle("Monthly plan")
-        .task(id: model.data.targets.keys.sorted()) { await loadCloses() }
+        .task(id: model.effectiveTargets.keys.sorted()) { await loadCloses() }
     }
 
     var intro: some View {
@@ -82,21 +82,33 @@ struct PlanView: View {
     }
 
     var mix: some View {
-        let targets = model.data.targets.filter { $0.value > 0 }.sorted { $0.value > $1.value }
+        let groups = model.groupTargetsActive
+        // The groups' own shares (cash and money held elsewhere included), or the per-ETF targets.
+        let targets: [(key: String, value: Double)] = groups
+            ? model.data.allocation.filter { $0.target > 0 }.map { (key: $0.name, value: $0.target) }
+            : model.data.targets.filter { $0.value > 0 }.sorted { $0.value > $1.value }.map { (key: model.instrument($0.key)?.symbol ?? $0.key, value: $0.value) }
         let sum = targets.map(\.value).reduce(0, +)
         return VStack(alignment: .leading, spacing: 6) {
             HStack {
-                Text("Target mix").font(.headline)
+                Text(groups ? "Target mix (your groups)" : "Target mix").font(.headline)
                 Spacer()
-                Button("Change in Rebalance…") { model.selection = .rebalance }.controlSize(.small)
+                if groups {
+                    Button("Change the Groups…") { UserDefaults.standard.set("allocation", forKey: "portfolioPane"); model.selection = .portfolio }.controlSize(.small)
+                } else {
+                    Button("Change in Rebalance…") { model.selection = .rebalance }.controlSize(.small)
+                }
+            }
+            if groups {
+                Text("Each month's money goes to the groups furthest below target that have ETFs to buy; cash and money held elsewhere count, but aren't bought.")
+                    .font(.caption).foregroundStyle(.secondary)
             }
             if targets.isEmpty {
                 Label("No target mix yet. Set target weights under Rebalance (for example 50% SPYL, 50% XDEW).", systemImage: "exclamationmark.triangle")
                     .foregroundStyle(.orange)
             } else {
                 HStack(spacing: 16) {
-                    ForEach(targets, id: \.key) { id, w in
-                        Text("\(model.instrument(id)?.symbol ?? id) \((w / sum * 100).formatted(.number.precision(.fractionLength(0))))%")
+                    ForEach(Array(targets.enumerated()), id: \.offset) { _, t in
+                        Text("\(t.key) \((t.value / sum * 100).formatted(.number.precision(.fractionLength(0))))%")
                             .padding(.horizontal, 8).padding(.vertical, 3)
                             .background(.quaternary, in: Capsule())
                     }
@@ -131,7 +143,7 @@ struct PlanView: View {
                 Text("To invest: \(model.baseSign) \(Fmt.money(cash))" + (carry > 0.005 ? " (\(model.baseSign) \(Fmt.money(plan.monthly)) plus \(model.baseSign) \(Fmt.money(carry)) left over from earlier months)" : ""))
                 if orders.isEmpty {
                     HStack {
-                        Text(model.data.targets.values.contains { $0 > 0 } ? "Waiting for prices…" : "Set a target mix first.").foregroundStyle(.secondary)
+                        Text(model.effectiveTargets.values.contains { $0 > 0 } ? "Waiting for prices…" : "Set a target mix first.").foregroundStyle(.secondary)
                         Spacer()
                         Button("Skip this month") { model.markPlan(.skipped) }
                     }
@@ -235,7 +247,7 @@ struct PlanView: View {
     }
 
     func loadCloses() async {
-        for id in model.data.targets.keys {
+        for id in model.effectiveTargets.keys {
             guard let inst = model.instrument(id),
                   let b = try? await RequestPriority.$current.withValue(.backfill, operation: { try await model.dailyBars(inst) }),
                   let c = b.last?.close else { continue }
