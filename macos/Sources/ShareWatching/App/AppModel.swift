@@ -117,11 +117,23 @@ final class AppModel {
         data.providers.removeAll { $0.id == id }
         providers[id] = nil
         if data.activeProviderID == id { data.activeProviderID = "demo" }
+        // Its live stream, plan, budget and errors go with it.
+        forgetPlan(id)
+        quoteErrors[id] = nil
+        lastPoll[id] = nil
+        pausedUntil[id] = nil
+    }
+
+    /// How many watch items, transactions and alerts use a provider (what a removal strands).
+    func providerUse(_ id: String) -> Int {
+        allItems.filter { $0.instrument.providerID == id }.count
+            + data.transactions.filter { $0.instrument.providerID == id }.count
+            + data.alerts.filter { $0.instrument.providerID == id }.count
     }
 
     func setSecret(_ value: String, field: String, provider id: String) {
         let ok = secrets.set(value.trimmingCharacters(in: .whitespacesAndNewlines), account: id + "." + field)
-        if !ok { quoteErrors[id] = "Could not write the key to the Keychain" }
+        if !ok { quoteErrors[id] = "Could not write the key to the Keychain" } else if quoteErrors[id] == "Could not write the key to the Keychain" { quoteErrors[id] = nil }
         providers[id] = nil
         secretsRevision += 1
         pausedUntil[id] = nil  // a new key may come with a new allowance
@@ -191,6 +203,14 @@ final class AppModel {
     func remove(_ itemID: String, from listID: UUID) {
         guard let li = data.watchlists.firstIndex(where: { $0.id == listID }) else { return }
         data.watchlists[li].items.removeAll { $0.id == itemID }
+        if selection == .instrument(itemID), instrument(itemID) == nil { selection = .portfolio }
+    }
+
+    /// Deletes a watchlist (not the last one); a symbol selected from it is no longer shown.
+    func deleteWatchlist(_ id: UUID) {
+        guard data.watchlists.count > 1 else { return }
+        data.watchlists.removeAll { $0.id == id }
+        if case .instrument(let i) = selection, instrument(i) == nil { selection = .portfolio }
     }
 
     // MARK: data
@@ -652,6 +672,8 @@ extension AppModel {
         streams[pid]?.stop()
         streams[pid] = nil
         streamFallback = streamFallback.filter { !$0.hasPrefix(pid + ":") }
+        apiBudgets[pid] = nil
+        budgetSynced[pid] = nil
     }
 
     /// Changes what is known of a provider's plan and applies it.

@@ -200,7 +200,7 @@ struct SpecEditor: View {
             if !spec.kind.overlay {
                 HStack {
                     Text("Levels")
-                    TextField("e.g. 30, 70", text: $levelsText)
+                    TextField("e.g. 30, 70 or 30,5; 70", text: $levelsText)
                         .onSubmit { spec.levels = Self.parse(levelsText) }
                         .onChange(of: levelsText) { spec.levels = Self.parse(levelsText) }
                 }
@@ -227,10 +227,15 @@ struct SpecEditor: View {
         }
     }
 
-    static func text(_ levels: [Double]) -> String { levels.map { $0.formatted() }.joined(separator: ", ") }
+    /// Levels as "30.5, 70": a point for decimals whatever the locale (a comma separates).
+    static func text(_ levels: [Double]) -> String {
+        levels.map { $0.formatted(.number.grouping(.never).locale(Locale(identifier: "en_US_POSIX"))) }.joined(separator: ", ")
+    }
 
+    /// "30.5, 70", or with a decimal comma "30,5; 70" (when there is a semicolon, it separates).
     static func parse(_ s: String) -> [Double] {
-        s.split(whereSeparator: { $0 == "," || $0 == ";" || $0 == " " })
-            .compactMap { Double($0.replacingOccurrences(of: ",", with: ".")) }
+        let semis = s.contains(";")
+        return s.split(whereSeparator: { semis ? ($0 == ";" || $0 == " ") : ($0 == "," || $0 == " ") })
+            .compactMap { Double($0.trimmingCharacters(in: .whitespaces).replacingOccurrences(of: ",", with: ".")) }
     }
 }

@@ -47,7 +47,7 @@ public struct CommandProvider: MarketDataProvider {
         return try await withCheckedThrowingContinuation { cont in
             let p = Process()
             p.executableURL = URL(fileURLWithPath: (profile.executable as NSString).expandingTildeInPath)
-            p.arguments = profile.arguments.map { ($0 as NSString).expandingTildeInPath } + args
+            p.arguments = profile.arguments.filter { !$0.trimmingCharacters(in: .whitespaces).isEmpty }.map { ($0 as NSString).expandingTildeInPath } + args
             p.environment = env
             let out = Pipe(), err = Pipe()
             p.standardOutput = out

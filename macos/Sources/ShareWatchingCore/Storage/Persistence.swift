@@ -86,7 +86,8 @@ public struct AppData: Codable, Sendable {
     /// Skip rebalancing buys smaller than this (each order costs commission).
     public var rebalanceMinOrder: Double = 250
     /// Instrument ids last shown on the comparison chart.
-    public var compareIDs: [String] = []
+    /// The symbols on the Compare page; nil = the first three (an empty list is a choice too).
+    public var compareIDs: [String]?
     public var plan: InvestmentPlan?
     public var planLog: [PlanMonth] = []
     /// Month ("2026-12") whose buy-day reminder was sent.
@@ -145,7 +146,7 @@ extension AppData {
         keepRunningForAlerts = try c.decodeIfPresent(Bool.self, forKey: .keepRunningForAlerts) ?? true
         targets = (try? c.decodeIfPresent([String: Double].self, forKey: .targets)) ?? [:]
         rebalanceMinOrder = try c.decodeIfPresent(Double.self, forKey: .rebalanceMinOrder) ?? 250
-        compareIDs = (try? c.decodeIfPresent([String].self, forKey: .compareIDs)) ?? []
+        compareIDs = try? c.decodeIfPresent([String].self, forKey: .compareIDs)
         plan = try? c.decodeIfPresent(InvestmentPlan.self, forKey: .plan)
         planLog = (try? c.decodeIfPresent([PlanMonth].self, forKey: .planLog)) ?? []
         planRemindedMonth = try c.decodeIfPresent(String.self, forKey: .planRemindedMonth)

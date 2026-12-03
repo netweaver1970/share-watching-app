@@ -46,6 +46,8 @@ struct DrawingList: View {
             Spacer()
         }
         .padding(14)
+        // A selection belongs to the layer it was made in: another layer may be locked.
+        .onChange(of: current.id) { selection = nil }
     }
 
     // MARK: layers

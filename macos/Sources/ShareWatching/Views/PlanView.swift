@@ -138,7 +138,11 @@ struct PlanView: View {
             case .upcoming, .due:
                 Text("To invest: \(model.baseSign) \(Fmt.money(cash))" + (carry > 0.005 ? " (\(model.baseSign) \(Fmt.money(plan.monthly)) plus \(model.baseSign) \(Fmt.money(carry)) left over from earlier months)" : ""))
                 if orders.isEmpty {
-                    Text(model.data.targets.values.contains { $0 > 0 } ? "Waiting for prices…" : "Set a target mix first.").foregroundStyle(.secondary)
+                    HStack {
+                        Text(model.data.targets.values.contains { $0 > 0 } ? "Waiting for prices…" : "Set a target mix first.").foregroundStyle(.secondary)
+                        Spacer()
+                        Button("Skip this month") { model.markPlan(.skipped) }
+                    }
                 } else {
                     Grid(alignment: .trailing, horizontalSpacing: 16, verticalSpacing: 6) {
                         GridRow {

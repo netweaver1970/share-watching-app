@@ -57,6 +57,7 @@ struct GeneralSettings: View {
 struct ProvidersSettings: View {
     @Environment(AppModel.self) private var model
     @State private var selected: String?
+    @State private var removing: String?
 
     var body: some View {
         HSplitView {
@@ -89,10 +90,21 @@ struct ProvidersSettings: View {
                     } label: { Image(systemName: "plus") }
                         .menuStyle(.borderlessButton).fixedSize()
                     Button {
-                        if let s = selected { model.removeProvider(s); selected = nil }
+                        removing = selected
                     } label: { Image(systemName: "minus") }
                         .buttonStyle(.borderless)
                         .disabled(selected == nil || selected == "demo")
+                        .confirmationDialog("Remove \(model.config(removing ?? "")?.name ?? "this provider")?",
+                                            isPresented: Binding(get: { removing != nil }, set: { if !$0 { removing = nil } })) {
+                            Button("Remove", role: .destructive) {
+                                if let s = removing { model.removeProvider(s); if selected == s { selected = nil } }
+                                removing = nil
+                            }
+                        } message: {
+                            let n = model.providerUse(removing ?? "")
+                            Text((n > 0 ? "\(n) watch items, transactions or alerts use it and will have no prices. " : "")
+                                 + "Its keys are removed from the Keychain. Export the profile first to add it back later.")
+                        }
                     Spacer()
                 }
                 .padding(6)
@@ -327,7 +339,7 @@ struct CommandEditor: View {
                 }
             }
             TextField("Fixed arguments (one per line)", text: Binding(get: { profile.arguments.joined(separator: "\n") },
-                                                                      set: { profile.arguments = $0.split(separator: "\n").map(String.init) }),
+                                                                      set: { profile.arguments = $0.split(separator: "\n", omittingEmptySubsequences: false).map(String.init) }),
                       axis: .vertical)
                 .lineLimit(1...4)
             Text("e.g. executable /usr/bin/python3 with argument ~/my_provider.py. The program is called with "
@@ -430,6 +442,7 @@ struct ExtraFieldsEditor: View {
 struct CostsTaxSettings: View {
     @Environment(AppModel.self) private var model
     @State private var selected: String?
+    @State private var restoringTariffs = false
 
     var body: some View {
         @Bindable var model = model
@@ -448,15 +461,26 @@ struct CostsTaxSettings: View {
                     ForEach(model.data.tariffs) { Text($0.name).tag($0.id) }
                 }
                 ForEach(model.data.tariffs) { t in
-                    DisclosureGroup(t.name) { TariffEditor(tariff: $model.data.tariffs.element(t.id, fallback: t)) }
+                    DisclosureGroup(t.name) {
+                        TariffEditor(tariff: $model.data.tariffs.element(t.id, fallback: t))
+                        Button("Remove \(t.name)", role: .destructive) {
+                            model.data.tariffs.removeAll { $0.id == t.id }
+                            if model.data.plan?.tariffID == t.id { model.data.plan?.tariffID = nil }
+                        }
+                        .disabled(t.id == model.data.activeTariffID)
+                        .help(t.id == model.data.activeTariffID ? "This is your broker: choose another one first" : "Remove this broker's tariff")
+                    }
                 }
                 HStack {
                     Button("Add broker") { model.data.tariffs.append(BrokerTariff(name: "My broker", venues: [.other: [CommissionTier(upTo: nil)]])) }
-                    Button("Restore built-in tariffs") {
-                        for b in BrokerTariff.builtIns {
-                            if let i = model.data.tariffs.firstIndex(where: { $0.id == b.id }) { model.data.tariffs[i] = b } else { model.data.tariffs.append(b) }
-                        }
-                    }
+                    Button("Restore built-in tariffs") { restoringTariffs = true }
+                        .confirmationDialog("Restore the built-in tariffs?", isPresented: $restoringTariffs) {
+                            Button("Restore") {
+                                for b in BrokerTariff.builtIns {
+                                    if let i = model.data.tariffs.firstIndex(where: { $0.id == b.id }) { model.data.tariffs[i] = b } else { model.data.tariffs.append(b) }
+                                }
+                            }
+                        } message: { Text("Your changes to the built-in brokers are replaced; brokers you added stay.") }
                 }
             }
         }

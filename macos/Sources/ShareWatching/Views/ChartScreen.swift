@@ -100,6 +100,9 @@ struct ChartScreen: View {
 
     @State private var raw: [Bar] = []
     @State private var computed = Computed()
+    /// The general setup and this symbol's own setup as they were before the latest change:
+    /// what an undo puts back (both, so turning Own Setup off and undoing restores it exactly).
+    @State private var undoBase: UndoBase?
     @State private var loading = false
     @State private var error: String?
     @State private var hover: Int?
@@ -203,6 +206,7 @@ struct ChartScreen: View {
         .onChange(of: settings) { old, new in
             computed = Computed(raw: raw, settings: new)
             registerUndo(old, new)
+            undoBase = UndoBase(model.data, instrument.id)
             // Renko and Kagi have far fewer bars than time charts: show the latest ones again.
             if old.style.timeless != new.style.timeless || old.renkoBox != new.renkoBox || old.kagiPercent != new.kagiPercent {
                 let n = computed.bars.count
@@ -210,10 +214,15 @@ struct ChartScreen: View {
                 scrollX = max(0, n - visible)
             }
         }
-        .onChange(of: drawings) { old, new in
+        .onChange(of: instrument.id, initial: true) { undoBase = UndoBase(model.data, instrument.id) }
+        .onChange(of: DrawingState(drawings: drawings, layers: model.data.drawingLayers[instrument.id])) { old, new in
             guard old != new, let um = undoManager else { return }
             let id = instrument.id
-            um.registerUndo(withTarget: model) { m in m.data.drawings[id] = old.isEmpty ? nil : old }
+            // Drawings and layers together: undoing a layer removal brings back the layer too.
+            um.registerUndo(withTarget: model) { m in
+                m.data.drawings[id] = old.drawings.isEmpty ? nil : old.drawings
+                m.data.drawingLayers[id] = old.layers
+            }
             um.setActionName("Drawing")
         }
         .alert("Save Setup", isPresented: $savingSetup) {
@@ -839,7 +848,11 @@ struct ChartScreen: View {
         guard old != new, let um = undoManager else { return }
         let id = instrument.id
         // An undo sets the old value back, which lands here again: that registration becomes the redo.
-        um.registerUndo(withTarget: model) { m in m.setChart(old, for: id) }
+        let base = undoBase ?? UndoBase(general: model.data.chart, own: model.data.symbolCharts[id] == nil ? nil : old)
+        um.registerUndo(withTarget: model) { m in
+            m.data.chart = base.general
+            m.data.symbolCharts[id] = base.own
+        }
         um.setActionName("Chart Change")
     }
 
@@ -977,4 +990,17 @@ struct ChartScreen: View {
             }
         }
     }
+}
+
+/// The chart setups an undo restores.
+struct UndoBase: Equatable {
+    var general: ChartSettings
+    var own: ChartSettings?
+    init(general: ChartSettings, own: ChartSettings?) { self.general = general; self.own = own }
+    init(_ d: AppData, _ id: String) { general = d.chart; own = d.symbolCharts[id] }
+}
+
+struct DrawingState: Equatable {
+    var drawings: [Drawing]
+    var layers: [DrawingLayer]?
 }

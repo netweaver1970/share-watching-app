@@ -20,7 +20,7 @@ struct CompareView: View {
     @State private var errors: [String: String] = [:]
 
     var selected: [Instrument] {
-        let ids = model.data.compareIDs.isEmpty ? Array(model.knownInstruments.prefix(3).map(\.id)) : model.data.compareIDs
+        let ids = model.data.compareIDs ?? Array(model.knownInstruments.prefix(3).map(\.id))
         return ids.compactMap { model.instrument($0) }
     }
 
