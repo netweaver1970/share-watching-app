@@ -1519,6 +1519,19 @@ actor PlannerTransport {
         #expect(c.specs.map(\.id) == [fast.id] && c.triggerRules.map(\.id) == [price.id])
     }
 
+    @Test func removedProviderDataIsListedAndRemovable() async {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("swa-cache-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let cache = BarCache(directory: dir)
+        let bar = [Bar(time: Date(timeIntervalSince1970: 86_400), open: 1, high: 1, low: 1, close: 1)]
+        await cache.store("gone-1_ACME_1D", bar)
+        await cache.store("demo_ACME_1D", bar)
+        let listed = await cache.inventory(providers: ["demo"])
+        #expect(Set(listed.map(\.provider)) == ["demo", "gone-1"])
+        await cache.removeAll(provider: "gone-1")
+        #expect(await cache.inventory(providers: ["demo"]).map(\.provider) == ["demo"])
+    }
+
     @Test func dismissedTriggerEventsStayAway() {
         let e = TriggerEvent(date: .now, instrumentID: "x", symbol: "X", ruleID: UUID(), rule: "r",
                              barTime: Date(timeIntervalSince1970: 86_400), interval: "1D", price: 1, chart: "General chart")

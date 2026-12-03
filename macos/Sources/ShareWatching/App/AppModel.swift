@@ -105,6 +105,13 @@ final class AppModel {
     }
 
     func updateProvider(_ c: ProviderConfiguration) {
+        // A secret field that was removed takes its Keychain item with it.
+        if let old = config(c.id) {
+            let keep = Set(ProviderRegistry.shared.fields(for: c).filter(\.secret).map(\.key))
+            for f in ProviderRegistry.shared.fields(for: old) where f.secret && !keep.contains(f.key) {
+                secrets.set(nil, account: c.id + "." + f.key)
+            }
+        }
         if let i = data.providers.firstIndex(where: { $0.id == c.id }) { data.providers[i] = c } else { data.providers.append(c) }
         providers[c.id] = nil
     }
@@ -122,6 +129,14 @@ final class AppModel {
         quoteErrors[id] = nil
         lastPoll[id] = nil
         pausedUntil[id] = nil
+        dailyHistory = dailyHistory.filter { !$0.key.hasPrefix(id + ":") }
+        Task { await cache.removeAll(provider: id) }
+    }
+
+    /// Empties the local store of bars, and the in-memory daily bars that came from it.
+    func clearBarCache() async {
+        dailyHistory.removeAll()
+        await cache.clear()
     }
 
     /// How many watch items, transactions and alerts use a provider (what a removal strands).
@@ -139,9 +154,10 @@ final class AppModel {
         pausedUntil[id] = nil  // a new key may come with a new allowance
         // A new key may come with another plan: learn it again.
         forgetPlan(id)
+        // Only this provider is asked again: the others keep their own polling (and allowance).
         Task {
             await checkPlans()
-            await refreshQuotes(force: true)
+            await refreshQuotes(force: true, only: id)
         }
     }
 
@@ -364,13 +380,14 @@ final class AppModel {
         return max(Double(data.refreshSeconds), minimum)
     }
 
-    func refreshQuotes(force: Bool = false) async {
+    /// `only`: poll just this provider (after its key changed).
+    func refreshQuotes(force: Bool = false, only: String? = nil) async {
         // Watchlists, holdings and the symbols of alerts that are on (an alert can outlive its
         // watchlist row); one per id, as the same symbol can come with more or fewer details.
         var byID: [String: Instrument] = [:]
         for i in allItems.map(\.instrument) + data.transactions.map(\.instrument) + data.alerts.filter(\.enabled).map(\.instrument)
             where !i.isCash && byID[i.id] == nil { byID[i.id] = i }
-        var symbols = Set(byID.values)
+        var symbols = Set(byID.values.filter { only == nil || $0.providerID == only })
         // Streamed symbols come in live; they are polled once for the previous close only.
         symbols = symbols.filter { !(isStreamed($0) && quotes[$0.id] != nil) }
         let byProvider = Dictionary(grouping: symbols, by: \.providerID)

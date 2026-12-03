@@ -57,11 +57,11 @@ struct DataBrowser: View {
                     Spacer()
                     Button("Refresh") { Task { await loadInventory() } }
                     Button("Remove Selected", role: .destructive) { Task { await removePicked() } }.disabled(picked.isEmpty)
-                    Button("Clear All…", role: .destructive) { confirmClear = true }.disabled(entries.isEmpty)
+                    Button("Clear All…", role: .destructive) { confirmClear = true }.disabled(entries.isEmpty && total == 0)
                 }
                 Table(entries, selection: $picked) {
                     TableColumn("Symbol") { e in Text(e.symbol).bold() }.width(min: 90, ideal: 120)
-                    TableColumn("Source") { e in Text(model.config(e.provider)?.name ?? e.provider) }.width(min: 70, ideal: 100)
+                    TableColumn("Source") { e in Text(model.config(e.provider)?.name ?? "\(e.provider) (removed)") }.width(min: 70, ideal: 100)
                     TableColumn("Interval") { e in Text(e.interval.rawValue) }.width(50)
                     TableColumn("Bars") { e in Text(e.bars.formatted()).monospacedDigit() }.width(70)
                     TableColumn("From") { e in Text(e.first.map { date($0, e.interval) } ?? "—").monospacedDigit() }
@@ -82,7 +82,7 @@ struct DataBrowser: View {
         .frame(minWidth: 760, minHeight: 520)
         .task { await loadInventory() }
         .confirmationDialog("Remove all stored prices?", isPresented: $confirmClear) {
-            Button("Remove All", role: .destructive) { Task { await model.cache.clear(); await loadInventory() } }
+            Button("Remove All", role: .destructive) { Task { await model.clearBarCache(); await loadInventory() } }
         } message: {
             Text("Charts load them again from the providers, which costs API calls.")
         }

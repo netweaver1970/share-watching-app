@@ -45,7 +45,7 @@ struct GeneralSettings: View {
                 }
             }
             HStack {
-                Button("Clear bar cache") { Task { await model.cache.clear(); cleared = true } }
+                Button("Clear bar cache") { Task { await model.clearBarCache(); cleared = true } }
                 if cleared { Text("Cleared").foregroundStyle(.secondary) }
             }
         }
@@ -103,7 +103,8 @@ struct ProvidersSettings: View {
                         } message: {
                             let n = model.providerUse(removing ?? "")
                             Text((n > 0 ? "\(n) watch items, transactions or alerts use it and will have no prices. " : "")
-                                 + "Its keys are removed from the Keychain. Export the profile first to add it back later.")
+                                 + "Its keys are removed from the Keychain and its stored prices from this Mac. "
+                                 + "Export the profile first: importing it again brings it back for them (the key has to be entered again).")
                         }
                     Spacer()
                 }
@@ -132,11 +133,16 @@ struct ProvidersSettings: View {
     func importProfile() {
         let panel = NSOpenPanel()
         panel.allowedContentTypes = [.json]
-        guard panel.runModal() == .OK, let url = panel.url,
-              let data = try? Data(contentsOf: url),
-              var c = try? JSONDecoder.app.decode(ProviderConfiguration.self, from: data) else { return }
-        c.id = UUID().uuidString
-        add(c)
+        guard panel.runModal() == .OK, let url = panel.url else { return }
+        do {
+            var c = try JSONDecoder.app.decode(ProviderConfiguration.self, from: Data(contentsOf: url))
+            // A profile exported before its provider was removed comes back with its own id, so the
+            // watch items and trades that used it have prices again; a copy next to it gets a new id.
+            if model.config(c.id) != nil || c.id == "demo" { c.id = UUID().uuidString }
+            add(c)
+        } catch {
+            showError("Could not import the profile", error)
+        }
     }
 }
 
@@ -254,7 +260,7 @@ struct ProviderEditor: View {
         panel.nameFieldStringValue = config.name.replacingOccurrences(of: "/", with: "-") + ".json"
         guard panel.runModal() == .OK, let url = panel.url else { return }
         // Secrets are in the Keychain, never in the profile.
-        try? JSONEncoder.app.encode(config).write(to: url)
+        do { try JSONEncoder.app.encode(config).write(to: url) } catch { showError("Could not export the profile", error) }
     }
 }
 
@@ -633,4 +639,13 @@ struct APICallsSection: View {
                 .font(.caption).foregroundStyle(.secondary)
         }
     }
+}
+
+/// A plain error message for file actions started from a panel.
+@MainActor func showError(_ title: String, _ error: Error) {
+    let a = NSAlert()
+    a.messageText = title
+    a.informativeText = error.localizedDescription
+    a.alertStyle = .warning
+    a.runModal()
 }

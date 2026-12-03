@@ -117,6 +117,7 @@ public actor BarCache {
 
     public func clear() {
         memory.removeAll()
+        backfills = nil  // its file goes with the folder; nil reads it again (empty) when needed
         try? FileManager.default.removeItem(at: directory)
         try? FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
     }
@@ -134,13 +135,31 @@ public actor BarCache {
         public var id: String { "\(provider)_\(symbol)_\(interval.rawValue)" }
     }
 
+    /// Everything stored for one provider (when it is removed): bars, splits and backfill marks.
+    public func removeAll(provider: String) {
+        let prefix = provider + "_"
+        memory = memory.filter { !$0.key.hasPrefix(prefix) }
+        let fm = FileManager.default
+        for dir in [directory, directory.appendingPathComponent("splits", isDirectory: true)] {
+            for url in (try? fm.contentsOfDirectory(at: dir, includingPropertiesForKeys: nil)) ?? []
+                where url.lastPathComponent.hasPrefix(prefix) { try? fm.removeItem(at: url) }
+        }
+        _ = backfill(prefix)  // loads them
+        if let b = backfills?.filter({ !$0.key.hasPrefix(prefix) }) {
+            backfills = b
+            try? JSONEncoder.app.encode(b).write(to: directory.appendingPathComponent("backfills.json"), options: .atomic)
+        }
+    }
+
     /// What is stored: one entry per provider, symbol and interval. `providers` are the known
-    /// provider ids, to split the file names (ids contain no "_", symbols may).
+    /// provider ids, to split the file names (ids contain no "_", symbols may). Files of a
+    /// provider that is no longer configured are listed under the id before the first "_".
     public func inventory(providers: [String]) -> [Entry] {
         let files = (try? FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: [.fileSizeKey])) ?? []
         return files.compactMap { url -> Entry? in
             let name = url.deletingPathExtension().lastPathComponent
-            guard url.pathExtension == "json", let provider = providers.first(where: { name.hasPrefix($0 + "_") }),
+            guard url.pathExtension == "json", name != "backfills",
+                  let provider = providers.first(where: { name.hasPrefix($0 + "_") }) ?? name.split(separator: "_").first.map(String.init),
                   let u = name.lastIndex(of: "_"), let interval = BarInterval(rawValue: String(name[name.index(after: u)...])) else { return nil }
             let start = name.index(name.startIndex, offsetBy: provider.count + 1)
             guard start <= u else { return nil }
