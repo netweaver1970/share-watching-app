@@ -27,7 +27,7 @@ final class AppModel {
     private var refreshTask: Task<Void, Never>?
     private var saveTask: Task<Void, Never>?
 
-    init(store: AppDataStore = AppDataStore(), secrets: any SecretStore = KeychainStore(), cache: BarCache = BarCache()) {
+    init(store: AppDataStore = AppDataStore(), secrets: any SecretStore = CachingSecretStore(KeychainStore()), cache: BarCache = BarCache()) {
         self.store = store
         self.secrets = secrets
         self.cache = cache
@@ -86,7 +86,7 @@ final class AppModel {
 
     func hasSecret(field: String, provider id: String) -> Bool {
         _ = secretsRevision
-        return secrets.get(account: id + "." + field) != nil
+        return secrets.exists(account: id + "." + field)
     }
 
     // MARK: instruments

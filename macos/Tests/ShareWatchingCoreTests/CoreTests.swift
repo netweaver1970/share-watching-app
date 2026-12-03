@@ -265,3 +265,19 @@ final class FakeHTTP: @unchecked Sendable {
         #expect(p.calls.count == 2 && p.calls[1].start == start.addingTimeInterval(10 * 3_600))
     }
 }
+
+@Suite struct SecretTests {
+    @Test func cachingReadsOnce() {
+        let inner = MemorySecretStore()
+        inner.set("k1", account: "a")
+        let s = CachingSecretStore(inner)
+        #expect(s.exists(account: "a") && !s.exists(account: "b"))
+        #expect(inner.reads == 0)  // exists never reads the secret itself
+        #expect(s.get(account: "a") == "k1" && s.get(account: "a") == "k1" && s.get(account: "b") == nil && s.get(account: "b") == nil)
+        #expect(inner.reads == 2)
+        s.set("k2", account: "a")
+        #expect(s.get(account: "a") == "k2" && inner.reads == 2)
+        s.set(nil, account: "a")
+        #expect(s.get(account: "a") == nil && !s.exists(account: "a"))
+    }
+}

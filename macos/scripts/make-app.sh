@@ -24,8 +24,17 @@ cat > "$APP/Contents/Info.plist" <<PLIST
   <key>NSHighResolutionCapable</key><true/>
 </dict></plist>
 PLIST
-# Ad-hoc signature so Keychain access and Gatekeeper behave on this Mac.
-codesign --force --sign - "$APP"
+# Sign with a stable identity: the Keychain remembers "Always Allow" per signing identity, so an
+# ad-hoc signature (new on every build) makes macOS ask for the keychain password after each build.
+# Override with SIGN_IDENTITY="..." ; falls back to ad-hoc when no Apple Development identity exists.
+IDENTITY="${SIGN_IDENTITY:-$(security find-identity -v -p codesigning | sed -n 's/.*"\(Apple Development:[^"]*\)".*/\1/p' | head -1)}"
+if [ -n "$IDENTITY" ]; then
+  codesign --force --options runtime --sign "$IDENTITY" "$APP"
+  echo "Signed with: $IDENTITY"
+else
+  codesign --force --sign - "$APP"
+  echo "Signed ad-hoc (no Apple Development identity): macOS will ask for Keychain access after each rebuild"
+fi
 echo "Built $APP"
 if [ "${1:-}" = "--install" ]; then
   rm -rf "/Applications/Share Watching.app"
