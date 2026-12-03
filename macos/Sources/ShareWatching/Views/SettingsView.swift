@@ -474,10 +474,12 @@ struct CostsTaxSettings: View {
                 ForEach(model.data.tariffs) { t in
                     DisclosureGroup(t.name) {
                         TariffEditor(tariff: $model.data.tariffs.element(t.id, fallback: t))
-                        let uses = model.bankUses(t.id)
-                        Button("Remove \(t.name)", role: .destructive) { model.removeBank(t.id) }
-                            .disabled(!uses.isEmpty)
-                            .help(uses.isEmpty ? "Remove this bank or broker" : "Still used by " + uses.joined(separator: ", "))
+                        if !BrokerTariff.alwaysPresent.contains(t.id) {
+                            let uses = model.bankUses(t.id)
+                            Button("Remove \(t.name)", role: .destructive) { model.removeBank(t.id) }
+                                .disabled(!uses.isEmpty)
+                                .help(uses.isEmpty ? "Remove this bank or broker" : "Still used by " + uses.joined(separator: ", "))
+                        }
                     }
                 }
                 HStack {

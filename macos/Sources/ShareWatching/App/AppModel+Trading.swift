@@ -116,6 +116,7 @@ extension AppModel {
     /// What still uses a bank: transactions, connections, the plan. It can be removed only when nothing does.
     func bankUses(_ id: String) -> [String] {
         var out: [String] = []
+        if BrokerTariff.alwaysPresent.contains(id) { out.append("it is always in the list") }
         let n = data.transactions.filter { $0.broker == id }.count
         if n > 0 { out.append("\(n) transaction\(n == 1 ? "" : "s")") }
         let c = data.brokers.filter { $0.bankID == id }.count

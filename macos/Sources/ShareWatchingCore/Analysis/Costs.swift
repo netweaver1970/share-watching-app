@@ -132,6 +132,8 @@ public struct BrokerTariff: Codable, Hashable, Identifiable, Sendable {
     public static var builtIns: [BrokerTariff] { [rebel, medirect, saxo] }
     /// Built in after the first versions: added to older files once.
     public static let addedLater: Set<String> = ["saxo"]
+    /// Always in the list and can't be removed: MeDirect, the main Belgian budget broker.
+    public static let alwaysPresent: Set<String> = ["medirect"]
 }
 
 /// Belgian stock exchange tax (taks op de beursverrichtingen) per transaction, buy and sell alike.

@@ -178,6 +178,7 @@ extension AppData {
         } else {
             removedBuiltInBrokers = removed ?? []
         }
+        removedBuiltInBrokers.removeAll { BrokerTariff.alwaysPresent.contains($0) }
         for b in BrokerTariff.builtIns where !tariffs.contains(where: { $0.id == b.id }) && !removedBuiltInBrokers.contains(b.id) {
             tariffs.append(b)
         }

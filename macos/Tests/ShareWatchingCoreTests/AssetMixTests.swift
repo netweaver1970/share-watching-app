@@ -64,12 +64,15 @@ import Testing
             let json = #"{"activeProviderID":"demo","providers":[],"watchlists":[],"tariffs":[{"id":"rebel","name":"Belfius Re=Bel","venues":{},"withholdsTaxes":true,"note":"","source":""}]"# + extra + "}"
             return try JSONDecoder.app.decode(AppData.self, from: Data(json.utf8))
         }
-        // An older file: MeDirect missing there was removed by you and stays out; Saxo is new.
+        // An older file: MeDirect is always there; Saxo is new.
         let d = try load("")
-        #expect(d.tariffs.map(\.id) == ["rebel", "saxo"] && d.removedBuiltInBrokers == ["medirect"])
+        #expect(d.tariffs.map(\.id) == ["rebel", "medirect", "saxo"] && d.removedBuiltInBrokers.isEmpty)
         #expect(d.bank("rebel")?.website == BrokerTariff.rebel.website)
         let removed = try load(#","removedBuiltInBrokers":["saxo"]"#)
         #expect(removed.tariffs.map(\.id) == ["rebel", "medirect"])
+        // Even when a file says MeDirect was removed, it comes back.
+        let gone = try load(#","removedBuiltInBrokers":["medirect","saxo"]"#)
+        #expect(gone.tariffs.map(\.id) == ["rebel", "medirect"] && gone.removedBuiltInBrokers == ["saxo"])
     }
 
     @Test func transactionsKeepTheirBank() throws {
