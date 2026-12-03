@@ -230,3 +230,38 @@ extension IndicatorAlert {
         self.init(spec: s, subject: subject, above: above, target: target)
     }
 }
+
+extension TriggerOperand {
+    /// The indicator this operand reads, if any.
+    public var specID: UUID? { if case .line(let id, _) = self { id } else { nil } }
+}
+
+extension TriggerRule {
+    /// The indicators the rule reads.
+    public var specIDs: Set<UUID> { Set([a.specID, b.specID, b2?.specID].compactMap { $0 }) }
+    /// True when the rule reads an indicator that is no longer on the chart, or a line it no
+    /// longer has (its type changed): the rule can't fire.
+    public func isBroken(specs: [IndicatorSpec]) -> Bool {
+        [a, b, b2].contains { o in
+            guard case .line(let id, let i)? = o else { return false }
+            guard let s = specs.first(where: { $0.id == id }) else { return true }
+            return !s.lineNames.indices.contains(i)
+        }
+    }
+}
+
+extension ChartSettings {
+    /// The triggers and fills that read an indicator (they break when it goes).
+    public func dependents(of specID: UUID) -> (rules: [TriggerRule], fills: [IndicatorSpec]) {
+        (triggerRules.filter { $0.specIDs.contains(specID) },
+         specs.filter { s in s.id != specID && [s.fill?.a.specID, s.fill?.b.specID].contains(specID) })
+    }
+
+    /// Removes an indicator together with the triggers and fills that read it.
+    public mutating func removeSpec(_ id: UUID) {
+        let d = dependents(of: id)
+        let rules = Set(d.rules.map(\.id)), fills = Set(d.fills.map(\.id))
+        triggerRules.removeAll { rules.contains($0.id) }
+        specs.removeAll { $0.id == id || fills.contains($0.id) }
+    }
+}

@@ -7,6 +7,8 @@ import SwiftUI
 struct IndicatorBuilder: View {
     @Environment(AppModel.self) private var model
     @State private var selection: UUID?
+    /// An indicator that triggers or fills read, waiting for the user to confirm its removal.
+    @State private var removing: UUID?
     @Binding var chart: ChartSettings
     var instrument: Instrument?
 
@@ -32,7 +34,7 @@ struct IndicatorBuilder: View {
                     }
                 }
                 .onMove { chart.specs.move(fromOffsets: $0, toOffset: $1) }
-                .onDelete { chart.specs.remove(atOffsets: $0) }
+                .onDelete { offsets in offsets.map { chart.specs[$0].id }.forEach(remove) }
             }
             .listStyle(.bordered(alternatesRowBackgrounds: true))
             .frame(minHeight: 120, idealHeight: 170, maxHeight: 220)
@@ -63,6 +65,23 @@ struct IndicatorBuilder: View {
         }
         .padding(14)
         .onAppear { if selection == nil { selection = specs.first?.id } }
+        .confirmationDialog(removingTitle, isPresented: Binding(get: { removing != nil }, set: { if !$0 { removing = nil } })) {
+            Button("Remove Them All", role: .destructive) {
+                if let id = removing { removeNow(id) }
+                removing = nil
+            }
+        } message: { Text(removingMessage) }
+    }
+
+    var removingTitle: String {
+        "Remove \(chart.specs.first { $0.id == removing }?.label ?? "the indicator")?"
+    }
+
+    var removingMessage: String {
+        guard let id = removing else { return "" }
+        let d = chart.dependents(of: id)
+        let names = d.rules.map { "trigger \u{201C}\($0.title(specs: chart.specs))\u{201D}" } + d.fills.map { "fill \u{201C}\($0.label)\u{201D}" }
+        return "It is used by " + names.joined(separator: ", ") + ". They can't work without it and are removed too."
     }
 
     func add(_ k: IndicatorKind) {
@@ -94,9 +113,15 @@ struct IndicatorBuilder: View {
         selection = c.id
     }
 
+    /// Removes an indicator; when triggers or fills read it, asks first and removes them too.
     func remove(_ id: UUID) {
-        chart.specs.removeAll { $0.id == id }
-        if selection == id { selection = chart.specs.first?.id }
+        let d = chart.dependents(of: id)
+        if d.rules.isEmpty && d.fills.isEmpty { removeNow(id) } else { removing = id }
+    }
+
+    func removeNow(_ id: UUID) {
+        chart.removeSpec(id)
+        if selection.map({ s in !chart.specs.contains { $0.id == s } }) ?? true { selection = chart.specs.first?.id }
     }
 }
 

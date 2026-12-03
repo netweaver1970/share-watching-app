@@ -1502,6 +1502,23 @@ actor PlannerTransport {
         #expect(m.trades == nil && m.invested == 480)
     }
 
+    @Test func removingAnIndicatorTakesItsTriggersAndFills() {
+        let fast = IndicatorSpec(kind: .movingAverage, length: 50), slow = IndicatorSpec(kind: .movingAverage, length: 200)
+        var fill = IndicatorSpec(kind: .fill)
+        fill.fill = FillSpec(a: .line(spec: fast.id, index: 0), b: .line(spec: slow.id, index: 0))
+        var c = ChartSettings()
+        c.specs = [fast, slow, fill]
+        let cross = TriggerRule(name: "Golden", a: .line(spec: fast.id, index: 0), b: .line(spec: slow.id, index: 0))
+        let price = TriggerRule(name: "Above 10", b: .value(10))
+        c.triggerRules = [cross, price]
+        let d = c.dependents(of: slow.id)
+        #expect(d.rules.map(\.id) == [cross.id] && d.fills.map(\.id) == [fill.id])
+        #expect(cross.isBroken(specs: [fast]) && !cross.isBroken(specs: c.specs))
+        #expect(TriggerRule(a: .line(spec: fast.id, index: 3), b: .value(1)).isBroken(specs: c.specs))   // no 4th line
+        c.removeSpec(slow.id)
+        #expect(c.specs.map(\.id) == [fast.id] && c.triggerRules.map(\.id) == [price.id])
+    }
+
     @Test func dismissedTriggerEventsStayAway() {
         let e = TriggerEvent(date: .now, instrumentID: "x", symbol: "X", ruleID: UUID(), rule: "r",
                              barTime: Date(timeIntervalSince1970: 86_400), interval: "1D", price: 1, chart: "General chart")

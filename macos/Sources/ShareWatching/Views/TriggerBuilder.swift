@@ -27,6 +27,10 @@ struct TriggerBuilder: View {
                         Toggle("", isOn: ruleB.enabled).labelsHidden().toggleStyle(.checkbox)
                         Image(systemName: rule.marker.systemImage).foregroundStyle(Color(hex: rule.color)).font(.caption)
                         Text(rule.title(specs: specs)).lineLimit(1)
+                        if rule.isBroken(specs: specs) {
+                            Image(systemName: "exclamationmark.triangle").foregroundStyle(.orange)
+                                .help("Reads an indicator, or an indicator line, that is no longer on this chart: it can't fire")
+                        }
                     }
                     .tag(rule.id)
                 }

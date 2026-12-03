@@ -205,14 +205,24 @@ final class AppModel {
     func remove(_ itemID: String, from listID: UUID) {
         guard let li = data.watchlists.firstIndex(where: { $0.id == listID }) else { return }
         data.watchlists[li].items.removeAll { $0.id == itemID }
-        if selection == .instrument(itemID), instrument(itemID) == nil { selection = .portfolio }
+        forgetUnused([itemID])
+    }
+
+    /// After symbols leave the watchlists: those no longer on any list nor in the portfolio drop
+    /// their target weight and Compare place (nothing can price them), and stop being selected.
+    func forgetUnused(_ ids: [String]) {
+        for id in ids where instrument(id) == nil {
+            data.targets[id] = nil
+            data.compareIDs?.removeAll { $0 == id }
+            if selection == .instrument(id) { selection = .portfolio }
+        }
     }
 
     /// Deletes a watchlist (not the last one); a symbol selected from it is no longer shown.
     func deleteWatchlist(_ id: UUID) {
-        guard data.watchlists.count > 1 else { return }
+        guard data.watchlists.count > 1, let list = data.watchlists.first(where: { $0.id == id }) else { return }
         data.watchlists.removeAll { $0.id == id }
-        if case .instrument(let i) = selection, instrument(i) == nil { selection = .portfolio }
+        forgetUnused(list.items.map(\.id))
     }
 
     // MARK: data
@@ -355,8 +365,12 @@ final class AppModel {
     }
 
     func refreshQuotes(force: Bool = false) async {
-        var symbols = Set(allItems.map(\.instrument))
-        for t in data.transactions where !t.instrument.isCash { symbols.insert(t.instrument) }
+        // Watchlists, holdings and the symbols of alerts that are on (an alert can outlive its
+        // watchlist row); one per id, as the same symbol can come with more or fewer details.
+        var byID: [String: Instrument] = [:]
+        for i in allItems.map(\.instrument) + data.transactions.map(\.instrument) + data.alerts.filter(\.enabled).map(\.instrument)
+            where !i.isCash && byID[i.id] == nil { byID[i.id] = i }
+        var symbols = Set(byID.values)
         // Streamed symbols come in live; they are polled once for the previous close only.
         symbols = symbols.filter { !(isStreamed($0) && quotes[$0.id] != nil) }
         let byProvider = Dictionary(grouping: symbols, by: \.providerID)
