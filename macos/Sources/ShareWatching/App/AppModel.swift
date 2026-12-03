@@ -285,7 +285,7 @@ final class AppModel {
         let foreign = data.transactions.filter { !$0.instrument.currency.isEmpty && Currencies.major($0.instrument.currency).code != target }
         guard !foreign.isEmpty else { return (ledger, []) }
         guard let fx, data.convertCurrencies else { return (ledger, Set(foreign.map(\.instrument.id))) }
-        let c = PortfolioMath.converted(data.transactions, to: currency, fx: fx)
+        let c = PortfolioMath.converted(data.transactions, to: currency, fx: fx, feesIn: data.baseCurrency)
         return (Result { try PortfolioMath.ledger(c.trades, method: data.costMethod) }, c.missing)
     }
 
@@ -482,7 +482,17 @@ final class AppModel {
     // MARK: costs and taxes
 
     var ledger: Result<Ledger, Error> {
-        Result { try PortfolioMath.ledger(data.transactions, method: data.costMethod) }
+        Result { try PortfolioMath.ledger(data.transactions, method: data.costMethod, fees: feeCurrency) }
+    }
+
+    /// Fees are in the base (account) currency: how to bring them to a listing's units.
+    var feeCurrency: PortfolioMath.FeeCurrency? {
+        let base = data.baseCurrency, table = data.convertCurrencies ? fx : nil
+        return PortfolioMath.FeeCurrency(account: base) { to, date in
+            let a = Currencies.major(base), b = Currencies.major(to)
+            if a.code == b.code { return a.factor / b.factor }
+            return table?.factor(from: base, to: to, on: date)
+        }
     }
 
     func costInfo(_ inst: Instrument) -> Binding<InstrumentCostInfo> {
@@ -499,7 +509,7 @@ final class AppModel {
     // MARK: portfolio
 
     var positions: Result<[Position], Error> {
-        Result { try PortfolioMath.positions(data.transactions, method: data.costMethod) }
+        Result { try PortfolioMath.positions(data.transactions, method: data.costMethod, fees: feeCurrency) }
     }
 }
 
@@ -570,7 +580,7 @@ extension AppModel {
         if status == .done && addToPortfolio {
             for o in orders {
                 data.transactions.append(Trade(date: .now, kind: .buy, instrument: o.instrument, quantity: o.units, price: o.nativePrice,
-                                               fees: o.cost.total, note: "Monthly plan \(month): estimated price and fees, correct them from your broker's note"))
+                                               fees: o.cost.total - o.cost.spread, note: "Monthly plan \(month): estimated price and fees, correct them from your broker's note"))
             }
         }
     }

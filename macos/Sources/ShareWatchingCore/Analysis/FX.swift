@@ -119,10 +119,11 @@ public enum ECBRates {
 
 public extension PortfolioMath {
     /// The trades with prices (and dividend amounts) converted to `base` at each trade's date, for
-    /// totals and tax in one currency. Fees are taken to be in the base currency already (brokers
-    /// charge them in the account currency). Trades in a currency without a rate are left as they are
-    /// and their instrument ids returned in `missing`.
-    static func converted(_ trades: [Trade], to base: String, fx: FXTable) -> (trades: [Trade], missing: Set<String>) {
+    /// totals and tax in one currency. Fees on buys and sells are in the account currency
+    /// (`feesIn`, brokers charge them there) and are converted from it; other fees (withholding
+    /// tax on a dividend) are in the listing's currency. Trades in a currency without a rate are
+    /// left as they are and their instrument ids returned in `missing`.
+    static func converted(_ trades: [Trade], to base: String, fx: FXTable, feesIn account: String? = nil) -> (trades: [Trade], missing: Set<String>) {
         var missing = Set<String>()
         let out = trades.map { t -> Trade in
             guard !t.instrument.currency.isEmpty else { return t }
@@ -130,6 +131,11 @@ public extension PortfolioMath {
             var c = t
             c.price *= f
             c.taxBasis = t.taxBasis.map { $0 * f }
+            if t.kind == .buy || t.kind == .sell {
+                if let account, let g = fx.factor(from: account, to: base, on: t.date) { c.fees = t.fees * g }
+            } else {
+                c.fees = t.fees * f
+            }
             return c
         }
         return (out, missing)

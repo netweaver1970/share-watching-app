@@ -243,7 +243,9 @@ struct TransactionEditor: View {
                 }
                 TextField(transaction.kind.isAmount ? "Amount" : "Price per unit", value: $transaction.price, format: .number)
                 if transaction.kind != .deposit && transaction.kind != .withdrawal {
-                    TextField(transaction.kind == .interest ? "Withholding tax and fees" : "Fees", value: $transaction.fees, format: .number)
+                    TextField(transaction.kind == .interest || transaction.kind == .dividend ? "Withholding tax and fees"
+                              : transaction.kind == .buy || transaction.kind == .sell ? "Fees (\(model.data.baseCurrency), from the account)" : "Fees",
+                              value: $transaction.fees, format: .number)
                 }
             }
             if transaction.kind == .buy {

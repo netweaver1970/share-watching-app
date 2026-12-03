@@ -1478,6 +1478,19 @@ actor PlannerTransport {
         #expect(PortfolioMath.sameTrade(withHeader[0], again[0]))
     }
 
+    @Test func feesAreInTheAccountCurrency() throws {
+        // 10 × 500 pence with €5 fees, at 0.85 GBP per EUR (85 pence per euro).
+        let lse = Instrument(symbol: "VUSA.L", currency: "GBp", providerID: "demo")
+        let buy = Trade(date: .now, kind: .buy, instrument: lse, quantity: 10, price: 500, fees: 5)
+        let fees = PortfolioMath.FeeCurrency(account: "EUR") { to, _ in to == "GBp" ? 85 : 1 }
+        let l = try PortfolioMath.ledger([buy], method: .fifo, fees: fees)
+        #expect(abs(l.positions[0].costBasis - 5_425) < 1e-9)          // pence: 5000 + €5 as 425p
+        #expect(abs((l.cash["GBP"] ?? 0) + 50) < 1e-9)                  // the shares, in pounds
+        #expect(abs((l.cash["EUR"] ?? 0) + 5) < 1e-9)                   // the fee, from the euro account
+        let zero = Trade(date: .now, kind: .buy, instrument: lse, quantity: 0, price: 500, fees: 5)
+        #expect(try PortfolioMath.ledger([zero], method: .fifo, fees: fees).cash.isEmpty)
+    }
+
     @Test func dismissedTriggerEventsStayAway() {
         let e = TriggerEvent(date: .now, instrumentID: "x", symbol: "X", ruleID: UUID(), rule: "r",
                              barTime: Date(timeIntervalSince1970: 86_400), interval: "1D", price: 1, chart: "General chart")

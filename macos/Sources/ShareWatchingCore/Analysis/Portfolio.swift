@@ -128,12 +128,25 @@ public struct Ledger: Sendable {
 }
 
 public enum PortfolioMath {
-    public static func positions(_ txs: [Trade], method: CostMethod) throws -> [Position] {
-        try ledger(txs, method: method).positions
+    public static func positions(_ txs: [Trade], method: CostMethod, fees: FeeCurrency? = nil) throws -> [Position] {
+        try ledger(txs, method: method, fees: fees).positions
+    }
+
+    /// Fees on buys and sells are in the account currency (brokers charge them there). With
+    /// this, the native ledger takes them out of that cash account and adds them to the cost in
+    /// the listing's units; without it (no exchange rate) they count as the listing's currency.
+    public struct FeeCurrency: Sendable {
+        public var account: String
+        /// Account-currency amount → this many units of the given currency on that date.
+        public var factor: @Sendable (_ to: String, _ on: Date) -> Double?
+        public init(account: String, factor: @escaping @Sendable (_ to: String, _ on: Date) -> Double?) {
+            self.account = account
+            self.factor = factor
+        }
     }
 
     /// One pass over the transactions: positions, every realised sale, and the lots still held.
-    public static func ledger(_ txs: [Trade], method: CostMethod) throws -> Ledger {
+    public static func ledger(_ txs: [Trade], method: CostMethod, fees feeCurrency: FeeCurrency? = nil) throws -> Ledger {
         var lots: [String: [Lot]] = [:]
         var pos: [String: Position] = [:]
         var sales: [RealisedSale] = []
@@ -141,7 +154,7 @@ public enum PortfolioMath {
         var interest = 0.0, costs = 0.0, hasCash = false
         for t in chronological(txs) {
             let k = t.instrument.id
-            // Cash in the major unit (pence to pounds); fees are taken in the same currency.
+            // Cash in the major unit (pence to pounds).
             let (ccy, factor) = Currencies.major(t.instrument.currency)
             if t.kind.isCash {
                 switch t.kind {
@@ -157,18 +170,29 @@ public enum PortfolioMath {
                 continue
             }
             var p = pos[k] ?? Position(instrument: t.instrument, quantity: 0, costBasis: 0, realised: 0)
+            // A buy's or sell's fees in the listing's units, and the cash account they come from.
+            var fees = t.fees
+            var feeCash: (String, Double)? = nil
+            if let fc = feeCurrency, t.kind == .buy || t.kind == .sell, t.fees != 0,
+               let f = fc.factor(t.instrument.currency, t.date) {
+                fees = t.fees * f
+                feeCash = (Currencies.major(fc.account).code, t.fees)
+            }
+            let cashFees = feeCash == nil ? fees : 0
             switch t.kind {
             case .buy:
                 guard t.quantity > 0 else { continue }
-                let unit = (t.quantity * t.price + t.fees) / t.quantity
-                let taxUnit = t.taxBasis.map { $0 + t.fees / t.quantity } ?? unit
+                if let (acc, amount) = feeCash { cash[acc, default: 0] -= amount }
+                let unit = (t.quantity * t.price + fees) / t.quantity
+                let taxUnit = t.taxBasis.map { $0 + fees / t.quantity } ?? unit
                 lots[k, default: []].append(Lot(date: t.date, quantity: t.quantity, unitCost: unit, unitTaxCost: taxUnit))
                 if method == .average { lots[k] = [Lot.merge(lots[k]!)] }
                 p.quantity += t.quantity
-                p.costBasis += t.quantity * t.price + t.fees
-                cash[ccy, default: 0] -= (t.quantity * t.price + t.fees) * factor
+                p.costBasis += t.quantity * t.price + fees
+                cash[ccy, default: 0] -= (t.quantity * t.price + cashFees) * factor
             case .sell:
                 guard t.quantity <= p.quantity + 1e-9 else { throw PortfolioError.oversold(symbol: t.instrument.symbol, date: t.date) }
+                if let (acc, amount) = feeCash { cash[acc, default: 0] -= amount }
                 var cost = 0.0, taxCost = 0.0
                 var remaining = t.quantity
                 var l = lots[k] ?? []
@@ -181,8 +205,8 @@ public enum PortfolioMath {
                     if l[0].quantity <= 1e-12 { l.removeFirst() }
                 }
                 lots[k] = l
-                let proceeds = t.quantity * t.price - t.fees
-                cash[ccy, default: 0] += proceeds * factor
+                let proceeds = t.quantity * t.price - fees
+                cash[ccy, default: 0] += (t.quantity * t.price - cashFees) * factor
                 p.quantity -= t.quantity
                 p.costBasis = max(0, p.costBasis - cost)
                 if p.quantity <= 1e-12 { p.quantity = 0; p.costBasis = 0 }
