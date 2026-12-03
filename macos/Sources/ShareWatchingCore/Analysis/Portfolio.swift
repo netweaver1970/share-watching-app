@@ -277,15 +277,14 @@ public enum PortfolioMath {
 
     public static func importCSV(_ text: String) throws -> [Trade] {
         var out: [Trade] = []
-        for (n, line) in text.split(whereSeparator: \.isNewline).enumerated() {
-            let f = splitCSV(String(line))
+        for (i, (n, f)) in csvRecords(text).enumerated() {
             // A header row is skipped; a file without one keeps its first trade.
-            if n == 0 && f.first?.trimmingCharacters(in: .whitespaces).lowercased() == "date" { continue }
-            guard f.count >= 9 else { throw PortfolioError.badCSV(line: n + 1, reason: "expected at least 9 columns") }
+            if i == 0 && f.first?.trimmingCharacters(in: .whitespaces).lowercased() == "date" { continue }
+            guard f.count >= 9 else { throw PortfolioError.badCSV(line: n, reason: "expected at least 9 columns") }
             guard let date = TimeFormat.date.parse(f[0]) ?? TimeFormat.iso8601.parse(f[0]),
                   let kind = Trade.Kind(rawValue: f[1].capitalized),
                   let q = Double(f[6]), let p = Double(f[7]) else {
-                throw PortfolioError.badCSV(line: n + 1, reason: "bad date, kind, quantity or price")
+                throw PortfolioError.badCSV(line: n, reason: "bad date, kind, quantity or price")
             }
             let inst = Instrument(symbol: f[3], name: f[4], currency: f[5], providerID: f[2])
             out.append(Trade(date: date, kind: kind, instrument: inst, quantity: q, price: p,
@@ -295,21 +294,35 @@ public enum PortfolioMath {
         return out
     }
 
-    static func splitCSV(_ line: String) -> [String] {
-        var fields: [String] = [], cur = "", quoted = false
-        var it = line.makeIterator()
-        while let c = it.next() {
+    /// The records of a CSV text with the line each starts on: a quoted field may hold a line
+    /// break (a note written over two lines) and then belongs to the same record. Empty lines are skipped.
+    static func csvRecords(_ text: String) -> [(line: Int, fields: [String])] {
+        var out: [(Int, [String])] = []
+        var fields: [String] = [], cur = "", quoted = false, afterQuote = false
+        var line = 1, start = 1
+        func endRecord() {
+            fields.append(cur)
+            if !(fields.count == 1 && fields[0].trimmingCharacters(in: .whitespaces).isEmpty) { out.append((start, fields)) }
+            fields = []; cur = ""
+        }
+        for c in text {
             if quoted {
-                if c == "\"" {
-                    if let n = it.next() {
-                        if n == "\"" { cur.append("\"") } else { quoted = false; if n == "," { fields.append(cur); cur = "" } else { cur.append(n) } }
-                    } else { quoted = false }
-                } else { cur.append(c) }
-            } else if c == "\"" { quoted = true }
-            else if c == "," { fields.append(cur); cur = "" }
+                if c == "\"" { quoted = false; afterQuote = true; continue }
+                cur.append(c)
+                if c.isNewline { line += 1 }
+                continue
+            }
+            if c == "\"" {
+                if afterQuote { cur.append("\"") }  // "" inside quotes is one quote
+                quoted = true; afterQuote = false
+                continue
+            }
+            afterQuote = false
+            if c == "," { fields.append(cur); cur = "" }
+            else if c.isNewline { endRecord(); line += 1; start = line }
             else { cur.append(c) }
         }
-        fields.append(cur)
-        return fields
+        if !cur.isEmpty || !fields.isEmpty { endRecord() }
+        return out
     }
 }

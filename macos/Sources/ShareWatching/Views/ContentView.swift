@@ -125,7 +125,11 @@ struct SidebarView: View {
                 } header: {
                     HStack {
                         if renaming == list.id {
-                            TextField("Name", text: listB.name).onSubmit { renaming = nil }
+                            TextField("Name", text: listB.name).onSubmit {
+                                // A watchlist keeps a name: an emptied one gets a plain one back.
+                                if listB.wrappedValue.name.trimmingCharacters(in: .whitespaces).isEmpty { listB.wrappedValue.name = "Watchlist" }
+                                renaming = nil
+                            }
                         } else {
                             Text(list.name)
                         }

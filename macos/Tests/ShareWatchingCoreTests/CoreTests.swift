@@ -1532,6 +1532,14 @@ actor PlannerTransport {
         #expect(await cache.inventory(providers: ["demo"]).map(\.provider) == ["demo"])
     }
 
+    @Test func csvKeepsNotesWithLineBreaksAndQuotes() throws {
+        let t = Trade(date: TimeFormat.date.parse("2026-11-03")!, kind: .buy, instrument: inst, quantity: 5, price: 10,
+                      fees: 1, note: "first line\nsecond, with \"quotes\"")
+        let back = try PortfolioMath.importCSV(PortfolioMath.exportCSV([t, t]))
+        #expect(back.count == 2 && back[0].note == t.note && back[1].quantity == 5)
+        #expect(throws: PortfolioError.self) { try PortfolioMath.importCSV("2026-11-03,Buy,demo\n") }
+    }
+
     @Test func dismissedTriggerEventsStayAway() {
         let e = TriggerEvent(date: .now, instrumentID: "x", symbol: "X", ruleID: UUID(), rule: "r",
                              barTime: Date(timeIntervalSince1970: 86_400), interval: "1D", price: 1, chart: "General chart")

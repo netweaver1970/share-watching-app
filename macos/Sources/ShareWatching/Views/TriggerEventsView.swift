@@ -77,6 +77,12 @@ struct TriggerEventsView: View {
 
     func open(_ e: TriggerEvent) {
         guard model.instrument(e.instrumentID) != nil else { return }
+        // On the interval the trigger fired on, so its marker is on the chart.
+        if let iv = BarInterval(rawValue: e.interval), model.chart(for: e.instrumentID).interval != iv {
+            var c = model.chart(for: e.instrumentID)
+            c.interval = iv
+            model.setChart(c, for: e.instrumentID)
+        }
         model.selection = .instrument(e.instrumentID)
     }
 }

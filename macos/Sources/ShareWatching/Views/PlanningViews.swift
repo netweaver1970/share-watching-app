@@ -71,6 +71,9 @@ struct CompareView: View {
                     statsTable(series)
                 } else if sel.isEmpty {
                     ContentUnavailableView("Pick ETFs to compare", systemImage: "checklist")
+                } else if sel.allSatisfy({ errors[$0.id] != nil }) {
+                    ContentUnavailableView("Could not load the history", systemImage: "exclamationmark.triangle",
+                                           description: Text(sel.map { "\($0.symbol): \(errors[$0.id] ?? "")" }.joined(separator: "\n")))
                 } else {
                     ProgressView("Loading history…").frame(maxWidth: .infinity, minHeight: 200)
                 }
@@ -187,7 +190,7 @@ struct RebalanceView: View {
                                 Text(l.map { ($0.drift >= 0 ? "+" : "") + $0.drift.formatted(.number.precision(.fractionLength(1))) + " pt" } ?? "—")
                                     .foregroundStyle(abs(l?.drift ?? 0) > 5 ? .orange : .secondary)
                                 Text(l.map { $0.buy > 0 ? model.baseSign + " " + Fmt.money($0.buy) : "—" } ?? "—").bold()
-                                Text(l.flatMap { b in price.map { b.buy > 0 ? (b.buy / $0).formatted(.number.precision(.fractionLength(1))) : "—" } } ?? "—")
+                                Text(l.flatMap { b in price.map { b.buy > 0 && $0 > 0 ? (b.buy / $0).formatted(.number.precision(.fractionLength(1))) : "—" } } ?? "—")
                                 Text(orderCost(l?.buy ?? 0, inst, tariff))
                                 Text(pct(l?.weightAfter))
                                 Button { model.data.targets[id] = nil } label: { Image(systemName: "xmark.circle") }
