@@ -19,6 +19,18 @@ struct DrawingList: View {
                 set: { model.data.drawings[instrument.id] = $0.isEmpty ? nil : $0 })
     }
 
+    /// A layer by id, safe after removals: SwiftUI may still read a row's binding once the
+    /// layer or drawing behind it is gone (a binding by position then reads past the end).
+    func layer(_ id: UUID, fallback: DrawingLayer) -> Binding<DrawingLayer> {
+        Binding(get: { layers.wrappedValue.first { $0.id == id } ?? fallback },
+                set: { v in if let i = layers.wrappedValue.firstIndex(where: { $0.id == id }) { layers.wrappedValue[i] = v } })
+    }
+
+    func drawing(_ id: UUID, fallback: Drawing) -> Binding<Drawing> {
+        Binding(get: { list.wrappedValue.first { $0.id == id } ?? fallback },
+                set: { v in if let i = list.wrappedValue.firstIndex(where: { $0.id == id }) { list.wrappedValue[i] = v } })
+    }
+
     /// The selected layer (new drawings go there).
     var current: DrawingLayer {
         let ls = layers.wrappedValue
@@ -47,9 +59,9 @@ struct DrawingList: View {
             // Top layer first, as it draws on top.
             List(selection: target) {
                 ForEach(ls.reversed()) { l in
-                    let i = ls.firstIndex { $0.id == l.id }!
+                    let lb = layer(l.id, fallback: l)
                     HStack(spacing: 6) {
-                        Button { layers.wrappedValue[i].visible.toggle() } label: {
+                        Button { lb.wrappedValue.visible.toggle() } label: {
                             Image(systemName: l.visible ? "eye" : "eye.slash").frame(width: 16)
                         }
                         .buttonStyle(.borderless).help(l.visible ? "Hide the layer" : "Show the layer")
@@ -58,7 +70,7 @@ struct DrawingList: View {
                         Text(l.name).lineLimit(1).foregroundStyle(l.visible ? .primary : .secondary)
                         Spacer()
                         Text("\(count(l))").font(.caption).foregroundStyle(.secondary).monospacedDigit()
-                        Button { layers.wrappedValue[i].locked.toggle() } label: {
+                        Button { lb.wrappedValue.locked.toggle() } label: {
                             Image(systemName: l.locked ? "lock.fill" : "lock.open").frame(width: 16)
                         }
                         .buttonStyle(.borderless).help(l.locked ? "Unlock the layer" : "Lock the layer: its drawings can't be changed or removed")
@@ -80,8 +92,8 @@ struct DrawingList: View {
                     .disabled(ls.first?.id == current.id)
             }
             .labelStyle(.iconOnly).controlSize(.small)
-            if let i = ls.firstIndex(where: { $0.id == current.id }) {
-                let l = Binding(get: { layers.wrappedValue[i] }, set: { layers.wrappedValue[i] = $0 })
+            do {
+                let l = layer(current.id, fallback: current)
                 Grid(alignment: .leading, horizontalSpacing: 8, verticalSpacing: 6) {
                     GridRow {
                         Text("Name")
@@ -156,9 +168,8 @@ struct DrawingList: View {
             } else {
                 List(selection: $selection) {
                     ForEach(mine) { d in
-                        let i = list.wrappedValue.firstIndex { $0.id == d.id }!
                         HStack(spacing: 8) {
-                            Toggle("", isOn: list[i].visible).labelsHidden().toggleStyle(.checkbox).disabled(locked)
+                            Toggle("", isOn: drawing(d.id, fallback: d).visible).labelsHidden().toggleStyle(.checkbox).disabled(locked)
                             Image(systemName: d.tool.systemImage).foregroundStyle(Color(hex: d.color)).frame(width: 16)
                             Text(d.note.isEmpty ? d.title : "\(d.note) · \(d.title)").lineLimit(1)
                         }
@@ -168,7 +179,11 @@ struct DrawingList: View {
                 .listStyle(.bordered(alternatesRowBackgrounds: true))
                 .frame(minHeight: 80, idealHeight: 140, maxHeight: 200)
                 HStack {
-                    Button { list.wrappedValue.removeAll { $0.id == selection } } label: { Label("Remove", systemImage: "minus") }
+                    Button {
+                        let id = selection
+                        selection = nil
+                        list.wrappedValue.removeAll { $0.id == id }
+                    } label: { Label("Remove", systemImage: "minus") }
                         .disabled(selection == nil || locked)
                     if ls.count > 1 {
                         Menu {
@@ -181,8 +196,8 @@ struct DrawingList: View {
                     }
                 }
                 .labelStyle(.iconOnly).controlSize(.small)
-                if let i = list.wrappedValue.firstIndex(where: { $0.id == selection && mine.map(\.id).contains($0.id) }) {
-                    editor(i).disabled(locked)
+                if let d = mine.first(where: { $0.id == selection }) {
+                    editor(drawing(d.id, fallback: d)).disabled(locked)
                 } else {
                     Text("Select a drawing to change it.").foregroundStyle(.secondary)
                 }
@@ -195,9 +210,8 @@ struct DrawingList: View {
         list.wrappedValue[i].layer = layer
     }
 
-    func editor(_ i: Int) -> some View {
-        let d = Binding(get: { list.wrappedValue[i] }, set: { list.wrappedValue[i] = $0 })
-        return VStack(alignment: .leading, spacing: 8) {
+    func editor(_ d: Binding<Drawing>) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
             TextField("Label", text: d.note, prompt: Text("e.g. support"))
             HStack {
                 ColorPicker("Colour", selection: Binding(get: { Color(hex: d.wrappedValue.color) }, set: { d.wrappedValue.color = $0.hex }), supportsOpacity: false)
