@@ -363,7 +363,7 @@ struct ChartScreen: View {
             Menu {
                 Toggle("Volume", isOn: chart.showVolume)
                 Divider()
-                ForEach(chart.specs) { $spec in Toggle(spec.label, isOn: $spec.visible) }
+                ForEach(chart.wrappedValue.specs) { spec in Toggle(spec.label, isOn: chart.specs.element(spec.id, fallback: spec).visible) }
                 Divider()
                 Menu("Add") {
                     ForEach(IndicatorKind.allCases) { k in

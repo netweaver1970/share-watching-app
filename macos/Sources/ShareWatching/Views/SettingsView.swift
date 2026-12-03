@@ -447,8 +447,8 @@ struct CostsTaxSettings: View {
                 Picker("Your broker", selection: $model.data.activeTariffID) {
                     ForEach(model.data.tariffs) { Text($0.name).tag($0.id) }
                 }
-                ForEach($model.data.tariffs) { $t in
-                    DisclosureGroup(t.name) { TariffEditor(tariff: $t) }
+                ForEach(model.data.tariffs) { t in
+                    DisclosureGroup(t.name) { TariffEditor(tariff: $model.data.tariffs.element(t.id, fallback: t)) }
                 }
                 HStack {
                     Button("Add broker") { model.data.tariffs.append(BrokerTariff(name: "My broker", venues: [.other: [CommissionTier(upTo: nil)]])) }
@@ -511,12 +511,12 @@ struct VenueTiers: View {
                     .font(.caption).foregroundStyle(.secondary)
                     ForEach(list.indices, id: \.self) { i in
                         GridRow {
-                            TextField("no limit", value: Binding(get: { tiers?[i].upTo }, set: { tiers?[i].upTo = $0 }), format: .number).frame(width: 90)
-                            TextField("", value: Binding(get: { tiers?[i].fixed ?? 0 }, set: { tiers?[i].fixed = $0 }), format: .number).frame(width: 70)
-                            TextField("", value: Binding(get: { tiers?[i].perBlock ?? 0 }, set: { tiers?[i].perBlock = $0 }), format: .number).frame(width: 70)
-                            TextField("", value: Binding(get: { tiers?[i].blockSize ?? 10_000 }, set: { tiers?[i].blockSize = $0 }), format: .number).frame(width: 80)
-                            TextField("", value: Binding(get: { tiers?[i].percent ?? 0 }, set: { tiers?[i].percent = $0 }), format: .number).frame(width: 60)
-                            Button { tiers?.remove(at: i); if tiers?.isEmpty == true { tiers = nil } } label: { Image(systemName: "minus.circle") }
+                            TextField("no limit", value: tier(i).upTo, format: .number).frame(width: 90)
+                            TextField("", value: tier(i).fixed, format: .number).frame(width: 70)
+                            TextField("", value: tier(i).perBlock, format: .number).frame(width: 70)
+                            TextField("", value: tier(i).blockSize, format: .number).frame(width: 80)
+                            TextField("", value: tier(i).percent, format: .number).frame(width: 60)
+                            Button { if tiers?.indices.contains(i) == true { tiers?.remove(at: i) }; if tiers?.isEmpty == true { tiers = nil } } label: { Image(systemName: "minus.circle") }
                                 .buttonStyle(.borderless)
                         }
                     }
@@ -524,6 +524,12 @@ struct VenueTiers: View {
             }
         }
         .padding(.vertical, 2)
+    }
+
+    /// Tier i, safe after a removal (the grid may read a row once more after it is gone).
+    func tier(_ i: Int) -> Binding<CommissionTier> {
+        Binding(get: { tiers.flatMap { $0.indices.contains(i) ? $0[i] : nil } ?? CommissionTier(upTo: nil) },
+                set: { v in if tiers?.indices.contains(i) == true { tiers?[i] = v } })
     }
 }
 

@@ -16,9 +16,10 @@ struct IndicatorBuilder: View {
         VStack(alignment: .leading, spacing: 10) {
             Text("Indicators").font(.title3.bold())
             List(selection: $selection) {
-                ForEach($chart.specs) { $spec in
+                ForEach(chart.specs) { spec in
+                    let specB = $chart.specs.element(spec.id, fallback: spec)
                     HStack(spacing: 8) {
-                        Toggle("", isOn: $spec.visible).labelsHidden().toggleStyle(.checkbox)
+                        Toggle("", isOn: specB.visible).labelsHidden().toggleStyle(.checkbox)
                         RoundedRectangle(cornerRadius: 2).fill(Color(hex: spec.color)).frame(width: 12, height: 12)
                         Text(spec.label).lineLimit(1)
                         Spacer()
@@ -50,9 +51,9 @@ struct IndicatorBuilder: View {
             .controlSize(.small)
 
             Divider()
-            if let i = specs.firstIndex(where: { $0.id == selection }) {
+            if let s = specs.first(where: { $0.id == selection }) {
                 ScrollView {
-                    SpecEditor(spec: $chart.specs[i], allSpecs: chart.specs, instrument: instrument)
+                    SpecEditor(spec: $chart.specs.element(s.id, fallback: s), allSpecs: chart.specs, instrument: instrument)
                 }
             } else {
                 Text(specs.isEmpty ? "No indicators. Add one with +." : "Select an indicator to change its settings.")

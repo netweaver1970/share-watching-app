@@ -105,7 +105,8 @@ struct SidebarView: View {
                 Label("Compare", systemImage: "chart.line.uptrend.xyaxis").tag(SidebarItem.compare)
                 Label("Backtest", systemImage: "clock.arrow.circlepath").tag(SidebarItem.backtest)
             }
-            ForEach($model.data.watchlists) { $list in
+            ForEach(model.data.watchlists) { list in
+                let listB = $model.data.watchlists.element(list.id, fallback: list)
                 Section {
                     ForEach(list.items) { item in
                         WatchRow(instrument: item.instrument)
@@ -120,11 +121,11 @@ struct SidebarView: View {
                                 Button("Remove from \(list.name)", role: .destructive) { model.remove(item.id, from: list.id) }
                             }
                     }
-                    .onMove { list.items.move(fromOffsets: $0, toOffset: $1) }
+                    .onMove { listB.wrappedValue.items.move(fromOffsets: $0, toOffset: $1) }
                 } header: {
                     HStack {
                         if renaming == list.id {
-                            TextField("Name", text: $list.name).onSubmit { renaming = nil }
+                            TextField("Name", text: listB.name).onSubmit { renaming = nil }
                         } else {
                             Text(list.name)
                         }

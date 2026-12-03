@@ -21,9 +21,10 @@ struct TriggerBuilder: View {
         VStack(alignment: .leading, spacing: 10) {
             Text("Triggers").font(.title3.bold())
             List(selection: $selection) {
-                ForEach($chart.triggerRules) { $rule in
+                ForEach(chart.triggerRules) { rule in
+                    let ruleB = $chart.triggerRules.element(rule.id, fallback: rule)
                     HStack(spacing: 8) {
-                        Toggle("", isOn: $rule.enabled).labelsHidden().toggleStyle(.checkbox)
+                        Toggle("", isOn: ruleB.enabled).labelsHidden().toggleStyle(.checkbox)
                         Image(systemName: rule.marker.systemImage).foregroundStyle(Color(hex: rule.color)).font(.caption)
                         Text(rule.title(specs: specs)).lineLimit(1)
                     }
@@ -54,12 +55,12 @@ struct TriggerBuilder: View {
             .labelStyle(.iconOnly).controlSize(.small)
 
             Divider()
-            if let i = chart.triggerRules.firstIndex(where: { $0.id == selection }) {
+            if let r = chart.triggerRules.first(where: { $0.id == selection }) {
                 ScrollView {
                     VStack(alignment: .leading, spacing: 14) {
-                        TriggerEditor(rule: $chart.triggerRules[i], specs: specs)
+                        TriggerEditor(rule: $chart.triggerRules.element(r.id, fallback: r), specs: specs)
                         Divider()
-                        Scorecard(rule: chart.triggerRules[i], instrument: instrument, bars: bars,
+                        Scorecard(rule: r, instrument: instrument, bars: bars,
                                   outputs: outputs, interval: interval, specs: specs)
                     }
                 }
