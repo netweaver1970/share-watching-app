@@ -85,20 +85,109 @@ public enum PortfolioError: LocalizedError, Equatable {
 }
 
 /// Units bought together and still held. `unitCost` includes buy fees; `unitTaxCost` is the
-/// acquisition value used for capital gains tax (the same unless the trade sets a tax basis).
+/// acquisition value used for capital gains tax (the same unless the trade sets a tax basis, or
+/// the lot was held when the tax began: see `TaxStart`).
 public struct Lot: Hashable, Sendable {
     public var date: Date
     public var quantity: Double
     public var unitCost: Double
     public var unitTaxCost: Double
+    /// The acquisition value for sales from `laterFrom` on (a lot held when the tax began: its
+    /// value at that date, without the higher purchase price the transition years allow).
+    public var unitTaxCostLater: Double
+    public var laterFrom: Date?
+    /// Units whose buy set its own tax basis, and their acquisition value per unit: the tax
+    /// start leaves them as entered (a merged average-cost lot can hold some of each).
+    public var fixedQuantity: Double
+    public var fixedUnitTax: Double
+
+    public init(date: Date, quantity: Double, unitCost: Double, unitTaxCost: Double,
+                unitTaxCostLater: Double? = nil, laterFrom: Date? = nil, taxFixed: Bool = false) {
+        self.date = date
+        self.quantity = quantity
+        self.unitCost = unitCost
+        self.unitTaxCost = unitTaxCost
+        self.unitTaxCostLater = unitTaxCostLater ?? unitTaxCost
+        self.laterFrom = laterFrom
+        fixedQuantity = taxFixed ? quantity : 0
+        fixedUnitTax = taxFixed ? unitTaxCost : 0
+    }
+
+    /// Takes `take` units out (a sale): the units with an own basis leave in proportion.
+    mutating func remove(_ take: Double) {
+        if quantity > 0 { fixedQuantity *= max(0, quantity - take) / quantity }
+        quantity -= take
+    }
+
+    /// The start value applied to the units without an own basis.
+    func started(at value: Double, laterFrom: Date) -> Lot {
+        let free = quantity - fixedQuantity
+        guard free > 1e-12, quantity > 0 else { return self }
+        let freeUnit = (quantity * unitTaxCost - fixedQuantity * fixedUnitTax) / free
+        var l = self
+        l.unitTaxCost = (fixedQuantity * fixedUnitTax + free * max(freeUnit, value)) / quantity
+        l.unitTaxCostLater = (fixedQuantity * fixedUnitTax + free * value) / quantity
+        l.laterFrom = laterFrom
+        return l
+    }
+
+    /// The acquisition value per unit for a sale on `date`.
+    public func taxUnit(on date: Date) -> Double {
+        if let l = laterFrom, date >= l { return unitTaxCostLater }
+        return unitTaxCost
+    }
+
+    /// Divides each unit into `r` (a split): the same total cost over more units.
+    func split(_ r: Double) -> Lot {
+        var l = self
+        l.quantity *= r
+        l.unitCost /= r
+        l.unitTaxCost /= r
+        l.unitTaxCostLater /= r
+        l.fixedQuantity *= r
+        l.fixedUnitTax /= r
+        return l
+    }
 
     static func merge(_ lots: [Lot]) -> Lot {
         let q = lots.map(\.quantity).reduce(0, +)
         guard q > 0 else { return lots.last! }
-        return Lot(date: lots.last!.date, quantity: q,
-                   unitCost: lots.map { $0.quantity * $0.unitCost }.reduce(0, +) / q,
-                   unitTaxCost: lots.map { $0.quantity * $0.unitTaxCost }.reduce(0, +) / q)
+        func avg(_ v: (Lot) -> Double) -> Double { lots.map { $0.quantity * v($0) }.reduce(0, +) / q }
+        var m = Lot(date: lots.last!.date, quantity: q, unitCost: avg(\.unitCost), unitTaxCost: avg(\.unitTaxCost),
+                    unitTaxCostLater: avg(\.unitTaxCostLater), laterFrom: lots.compactMap(\.laterFrom).min())
+        m.fixedQuantity = lots.map(\.fixedQuantity).reduce(0, +)
+        m.fixedUnitTax = m.fixedQuantity > 0 ? lots.map { $0.fixedQuantity * $0.fixedUnitTax }.reduce(0, +) / m.fixedQuantity : 0
+        return m
     }
+}
+
+/// When the capital gains tax began, and the value then of what was held. Belgium: from
+/// 1 January 2026 the acquisition value of what was bought before is its value on 31 December
+/// 2025; for sales up to 31 December 2030 a higher purchase price may be used instead.
+public struct TaxStart: Sendable {
+    /// The first day the tax applies to.
+    public var date: Date
+    /// From this day on only the start value counts (no higher purchase price).
+    public var higherCostUntil: Date
+    /// The value per unit on the day before `date`, in the currency of the trades (nil: unknown,
+    /// the purchase price stays the acquisition value).
+    public var value: @Sendable (Instrument) -> Double?
+
+    public init(date: Date, higherCostUntil: Date, value: @escaping @Sendable (Instrument) -> Double?) {
+        self.date = date
+        self.higherCostUntil = higherCostUntil
+        self.value = value
+    }
+
+    /// Belgium's: values on 31 December 2025, the higher purchase price for sales up to 2030.
+    public static func belgium(value: @escaping @Sendable (Instrument) -> Double?) -> TaxStart {
+        let cal = Calendar.utcGregorian
+        return TaxStart(date: cal.date(from: DateComponents(year: 2026, month: 1, day: 1))!,
+                        higherCostUntil: cal.date(from: DateComponents(year: 2031, month: 1, day: 1))!, value: value)
+    }
+
+    /// The last day before the tax began (the day the start values are of).
+    public var valueDate: Date { date.addingTimeInterval(-86_400) }
 }
 
 /// One sale: proceeds net of fees, the cost of the units sold, and their tax acquisition value.
@@ -146,14 +235,29 @@ public enum PortfolioMath {
     }
 
     /// One pass over the transactions: positions, every realised sale, and the lots still held.
-    public static func ledger(_ txs: [Trade], method: CostMethod, fees feeCurrency: FeeCurrency? = nil) throws -> Ledger {
+    public static func ledger(_ txs: [Trade], method: CostMethod, fees feeCurrency: FeeCurrency? = nil,
+                              taxStart: TaxStart? = nil) throws -> Ledger {
         var lots: [String: [Lot]] = [:]
+        var instruments: [String: Instrument] = [:]
+        var started = taxStart == nil
+        /// At the tax start, lots bought before take their value then as acquisition value (or
+        /// the higher purchase price, for sales in the transition years).
+        func startTax() {
+            guard !started, let ts = taxStart else { return }
+            started = true
+            for (k, ls) in lots {
+                guard let inst = instruments[k], let v = ts.value(inst), v > 0, v.isFinite else { continue }
+                lots[k] = ls.map { l in l.date < ts.date ? l.started(at: v, laterFrom: ts.higherCostUntil) : l }
+            }
+        }
         var pos: [String: Position] = [:]
         var sales: [RealisedSale] = []
         var cash: [String: Double] = [:]
         var interest = 0.0, costs = 0.0, hasCash = false
         for t in chronological(txs) {
+            if let ts = taxStart, t.date >= ts.date { startTax() }
             let k = t.instrument.id
+            if !t.kind.isCash { instruments[k] = instruments[k] ?? t.instrument }
             // Cash in the major unit (pence to pounds).
             let (ccy, factor) = Currencies.major(t.instrument.currency)
             if t.kind.isCash {
@@ -185,7 +289,8 @@ public enum PortfolioMath {
                 if let (acc, amount) = feeCash { cash[acc, default: 0] -= amount }
                 let unit = (t.quantity * t.price + fees) / t.quantity
                 let taxUnit = t.taxBasis.map { $0 + fees / t.quantity } ?? unit
-                lots[k, default: []].append(Lot(date: t.date, quantity: t.quantity, unitCost: unit, unitTaxCost: taxUnit))
+                lots[k, default: []].append(Lot(date: t.date, quantity: t.quantity, unitCost: unit, unitTaxCost: taxUnit,
+                                                taxFixed: t.taxBasis != nil))
                 if method == .average { lots[k] = [Lot.merge(lots[k]!)] }
                 p.quantity += t.quantity
                 p.costBasis += t.quantity * t.price + fees
@@ -199,8 +304,8 @@ public enum PortfolioMath {
                 while remaining > 1e-12, !l.isEmpty {
                     let take = min(remaining, l[0].quantity)
                     cost += take * l[0].unitCost
-                    taxCost += take * l[0].unitTaxCost
-                    l[0].quantity -= take
+                    taxCost += take * l[0].taxUnit(on: t.date)
+                    l[0].remove(take)
                     remaining -= take
                     if l[0].quantity <= 1e-12 { l.removeFirst() }
                 }
@@ -220,13 +325,15 @@ public enum PortfolioMath {
                 // More (or fewer) units for the same cost: lots keep their total cost and date.
                 let r = t.quantity
                 guard r > 0, r.isFinite else { continue }
-                lots[k] = lots[k]?.map { Lot(date: $0.date, quantity: $0.quantity * r, unitCost: $0.unitCost / r, unitTaxCost: $0.unitTaxCost / r) }
+                lots[k] = lots[k]?.map { $0.split(r) }
                 p.quantity *= r
             case .deposit, .withdrawal, .interest, .charge:
                 break
             }
             pos[k] = p
         }
+        // Lots still held get their start value too when nothing was traded since.
+        if let ts = taxStart, Date.now >= ts.date { startTax() }
         return Ledger(positions: pos.values.sorted { $0.instrument.symbol < $1.instrument.symbol },
                       sales: sales, openLots: lots.filter { !$0.value.isEmpty },
                       cash: cash, interest: interest, costs: costs, hasCashAccount: hasCash)

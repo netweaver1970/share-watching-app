@@ -44,6 +44,8 @@ final class AppModel {
     var providerISINs: [String: String?] = [:]
     /// Provider lookups under way, shared by whoever asks (a cancelled screen doesn't lose them).
     var isinLookups: [String: Task<Result<String?, Error>, Never>] = [:]
+    /// Holdings whose provider had no price for the tax start (not asked again this session).
+    var taxStartMissing: Set<String> = []
     var editingAlert: AlertRule?
     /// Drawing being placed on the chart: the tool and the points clicked so far.
     var drawTool: DrawTool? { didSet { drawPending = [] } }
@@ -337,7 +339,8 @@ final class AppModel {
         guard !foreign.isEmpty else { return (ledger, []) }
         guard let fx, data.convertCurrencies else { return (ledger, Set(foreign.map(\.instrument.id))) }
         let c = PortfolioMath.converted(data.transactions, to: currency, fx: fx, feesIn: data.baseCurrency)
-        return (Result { try PortfolioMath.ledger(c.trades, method: data.costMethod) }, c.missing)
+        let start = taxStart(in: currency)
+        return (Result { try PortfolioMath.ledger(c.trades, method: data.costMethod, taxStart: start) }, c.missing)
     }
 
     var baseLedgerPositions: [String: Position] {
@@ -539,7 +542,7 @@ final class AppModel {
     // MARK: costs and taxes
 
     var ledger: Result<Ledger, Error> {
-        Result { try PortfolioMath.ledger(data.transactions, method: data.costMethod, fees: feeCurrency) }
+        Result { try PortfolioMath.ledger(data.transactions, method: data.costMethod, fees: feeCurrency, taxStart: taxStart(in: nil)) }
     }
 
     /// Fees are in the base (account) currency: how to bring them to a listing's units.

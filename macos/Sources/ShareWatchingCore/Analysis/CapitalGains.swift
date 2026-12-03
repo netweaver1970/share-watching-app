@@ -60,12 +60,12 @@ public enum CapitalGainsTax {
     /// Tax a Belgian broker withholds at sale (10% of each positive gain), before any exemption.
     public static func withheld(_ year: TaxYear, rules: CapitalGainsRules) -> Double { year.gains * rules.rate }
 
-    /// The taxable gain of selling `quantity` units at `price` from these lots, oldest first.
-    public static func gain(selling quantity: Double, at price: Double, fees: Double = 0, lots: [Lot]) -> Double {
+    /// The taxable gain of selling `quantity` units at `price` from these lots, oldest first, on `date`.
+    public static func gain(selling quantity: Double, at price: Double, fees: Double = 0, lots: [Lot], on date: Date = .now) -> Double {
         var remaining = quantity, cost = 0.0
         for l in lots where remaining > 0 {
             let take = min(remaining, l.quantity)
-            cost += take * l.unitTaxCost
+            cost += take * l.taxUnit(on: date)
             remaining -= take
         }
         return quantity * price - fees - cost
@@ -73,13 +73,13 @@ public enum CapitalGainsTax {
 
     /// The most whole units that can be sold at `price` with the taxable gain staying within
     /// `headroom`. All units when the position is at a loss overall.
-    public static func taxFreeUnits(lots: [Lot], price: Double, headroom: Double) -> Double {
+    public static func taxFreeUnits(lots: [Lot], price: Double, headroom: Double, on date: Date = .now) -> Double {
         // Selling k units takes them oldest first, so the gain is linear inside each lot but not
         // monotonic overall (a lot bought high lowers it). Find the largest k with gain(k) ≤ headroom.
         var best = 0.0
         var k0 = 0.0, g0 = 0.0  // units and gain at the start of the lot
         for l in lots {
-            let slope = price - l.unitTaxCost
+            let slope = price - l.taxUnit(on: date)
             let k1 = k0 + l.quantity
             var k: Double
             if slope <= 0 {
@@ -91,7 +91,7 @@ public enum CapitalGainsTax {
             }
             if k >= 0 {
                 let whole = k.rounded(.down)
-                if whole >= k0.rounded(.up) || gain(selling: whole, at: price, lots: lots) <= headroom { best = max(best, whole) }
+                if whole >= k0.rounded(.up) || gain(selling: whole, at: price, lots: lots, on: date) <= headroom { best = max(best, whole) }
             }
             g0 += slope * l.quantity
             k0 = k1

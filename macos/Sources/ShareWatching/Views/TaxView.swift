@@ -6,6 +6,8 @@ import SwiftUI
 
 struct TaxView: View {
     @Environment(AppModel.self) private var model
+    @State private var startProblems: [String] = []
+    @State private var fetchingStart = false
     var year: Int { Calendar.utcGregorian.component(.year, from: .now) }
 
     var body: some View {
@@ -27,6 +29,7 @@ struct TaxView: View {
                     let years = CapitalGainsTax.years(ledger.sales, rules: model.data.taxRules, through: year)
                     if let now = years.last { thisYear(now, ledger) }
                     yearsTable(years)
+                    startValues
                     salesList(ledger)
                 }
                 notes
@@ -34,6 +37,75 @@ struct TaxView: View {
             .padding(16)
         }
         .navigationTitle("Capital gains tax")
+        .task { await fetchStart() }
+    }
+
+    func fetchStart() async {
+        fetchingStart = true
+        defer { fetchingStart = false }
+        startProblems = await model.fetchTaxStartValues()
+    }
+
+    /// Holdings bought before the tax began, with their value then (the acquisition value).
+    @ViewBuilder var startValues: some View {
+        let held = model.heldAtTaxStart.sorted { $0.symbol < $1.symbol }
+        if !held.isEmpty {
+            @Bindable var model = model
+            let fixed = model.ownBasisBeforeTaxStart
+            VStack(alignment: .leading, spacing: 6) {
+                HStack {
+                    Text("Value on 31 December 2025").font(.headline)
+                    if fetchingStart { ProgressView().controlSize(.small) }
+                }
+                Text("For units bought before 2026 the tax counts from this value. For sales up to 2030 your purchase price is used instead when it was higher. Your bank's statement of 31 December 2025 shows the value it uses: enter it here if it differs.")
+                    .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                Grid(alignment: .leading, horizontalSpacing: 14, verticalSpacing: 6) {
+                    ForEach(held) { inst in
+                        let v = model.data.taxStartValues[inst.id]
+                        GridRow {
+                            Text(inst.symbol).bold()
+                            TextField("Value", value: Binding<Double?>(
+                                get: { v?.price },
+                                set: { new in
+                                    // Confirming the field without a change leaves the value's source as it is.
+                                    if let new, let old = model.data.taxStartValues[inst.id]?.price, abs(new - old) < 1e-9 { return }
+                                    if let new, new > 0 { model.data.taxStartValues[inst.id] = TaxStartValue(price: new, manual: true) }
+                                    else { model.data.taxStartValues[inst.id] = nil }
+                                }), format: .number.precision(.fractionLength(0...4)))
+                                .frame(width: 110).multilineTextAlignment(.trailing).monospacedDigit()
+                            Text(inst.currency).foregroundStyle(.secondary)
+                            Group {
+                                if let buys = fixed[inst.id] {
+                                    HStack {
+                                        Text("\(buys.count == 1 ? "A buy has" : "\(buys.count) buys have") its own tax basis (Portfolio), which counts instead; a higher purchase price then doesn't.")
+                                        Button("Use It as This Value") { model.moveOwnBasisToStartValue(inst.id) }
+                                            .controlSize(.small)
+                                            .help("Clears the tax basis of these buys and enters it here, so a higher purchase price counts for sales up to 2030.")
+                                    }
+                                } else if let v, v.manual {
+                                    HStack {
+                                        Text("Entered by you.")
+                                        Button("Use the data provider's close") {
+                                            model.data.taxStartValues[inst.id] = nil
+                                            Task { await fetchStart() }
+                                        }.controlSize(.small)
+                                    }
+                                } else if let v {
+                                    Text("Close of \(v.date?.formatted(date: .abbreviated, time: .omitted) ?? "the last trading day") from the data provider."
+                                         + (model.splitsSinceTaxStart(inst.id) ? " There was a split since: check it is the price per unit before the split." : ""))
+                                } else if model.config(inst.providerID)?.kind == ProviderRegistry.demo {
+                                    Text("Demo prices are made up: enter the value from your bank's statement.")
+                                } else {
+                                    Text("Not known: the purchase price counts. Enter the value from your bank's statement.")
+                                }
+                            }
+                            .font(.caption).foregroundStyle(.secondary)
+                        }
+                    }
+                }
+                ForEach(startProblems, id: \.self) { Text($0).font(.caption).foregroundStyle(.orange) }
+            }
+        }
     }
 
     func thisYear(_ y: TaxYear, _ ledger: Ledger) -> some View {
@@ -142,7 +214,7 @@ struct TaxView: View {
             Text("• \(Int(r.rate * 100))% on the net realised gain of a calendar year above an allowance of € \(Fmt.money(r.baseExemption)) per taxpayer (\(r.taxpayers) on this account), from \(String(r.firstYear)).")
             Text("• An unused allowance carries forward by up to € \(Fmt.money(r.carryForwardPerYear)) a year, to at most € \(Fmt.money(r.maxExemption)). Losses offset gains in the same year.")
             Text("• Gains use the portfolio's cost method (\(model.data.costMethod.rawValue)), with buy and sell fees included.")
-            Text("• Shares bought before \(String(r.firstYear)): only the gain after 31 Dec \(String(r.firstYear - 1)) is taxed. Enter that day's value as the buy's \"Tax basis\" in Portfolio.")
+            Text("• Shares bought before 2026: only the gain after 31 December 2025 is taxed (the value above; a higher purchase price counts for sales up to 2030). A buy's own \"Tax basis\" in Portfolio overrides both.")
             Text("• These rules are new and modelled here as stated; change them in Settings → Costs & Taxes, and check with FOD Financiën or your bank. Not tax advice.")
         }
         .font(.callout).foregroundStyle(.secondary)

@@ -372,3 +372,90 @@ extension AppModel {
         secretsRevision += 1
     }
 }
+
+// MARK: capital gains tax start values
+
+extension AppModel {
+    /// The tax start for a ledger whose trades are in `currency` (nil: each listing's own). The
+    /// values are kept in the listing's currency and converted at the rate of their day.
+    func taxStart(in currency: String?) -> TaxStart {
+        let values = data.taxStartValues
+        let fx = data.convertCurrencies ? self.fx : nil
+        let day = TaxStart.belgium { _ in nil }.valueDate
+        return .belgium { inst in
+            guard let v = values[inst.id]?.price else { return nil }
+            guard let currency, !inst.currency.isEmpty, inst.currency != currency else { return v }
+            // Without rates the trades stay in their own currency too (the ledger reports them).
+            guard let fx else {
+                return Currencies.major(inst.currency).code == Currencies.major(currency).code
+                    ? v * Currencies.major(inst.currency).factor / Currencies.major(currency).factor : v
+            }
+            // Pence to pounds needs no rate; another currency without a rate that day: unknown.
+            return fx.factor(from: inst.currency, to: currency, on: day).map { v * $0 }
+        }
+    }
+
+    /// Buys from before the tax began that carry their own tax basis, by instrument id.
+    var ownBasisBeforeTaxStart: [String: [Trade]] {
+        let start = TaxStart.belgium { _ in nil }.date
+        return Dictionary(grouping: data.transactions.filter { $0.kind == .buy && $0.date < start && $0.taxBasis != nil }, by: \.instrument.id)
+    }
+
+    /// Moves the own tax basis of an instrument's buys from before the tax began into its start
+    /// value (as the app asked before it knew the start rule), so the higher purchase price
+    /// counts for sales up to 2030 again.
+    func moveOwnBasisToStartValue(_ id: String) {
+        let start = TaxStart.belgium { _ in nil }.date
+        let buys = data.transactions.filter { $0.instrument.id == id && $0.kind == .buy && $0.date < start && $0.taxBasis != nil }
+        if data.taxStartValues[id] == nil, let b = buys.last?.taxBasis {
+            data.taxStartValues[id] = TaxStartValue(price: b, manual: true)
+        }
+        for i in data.transactions.indices where buys.contains(where: { $0.id == data.transactions[i].id }) {
+            data.transactions[i].taxBasis = nil
+        }
+    }
+
+    /// Splits recorded after the tax began: a provider's history adjusted for them gives the
+    /// start value per unit after the split, not per unit held then.
+    func splitsSinceTaxStart(_ id: String) -> Bool {
+        let start = TaxStart.belgium { _ in nil }.date
+        return data.transactions.contains { $0.instrument.id == id && $0.kind == .split && $0.date >= start }
+    }
+
+    /// Instruments held at the end of the day before the tax began: those that need a start value.
+    var heldAtTaxStart: [Instrument] {
+        let start = TaxStart.belgium { _ in nil }.date
+        let before = data.transactions.filter { $0.date < start }
+        guard let l = try? PortfolioMath.ledger(before, method: data.costMethod) else { return [] }
+        return l.positions.filter { $0.quantity > 1e-9 && !$0.instrument.isCash }.map(\.instrument)
+    }
+
+    /// Fetches the close of the last trading day before the tax began for holdings without a
+    /// start value (one daily-bars request each, once: the value is kept). Returns problems.
+    @discardableResult
+    func fetchTaxStartValues() async -> [String] {
+        let ts = TaxStart.belgium { _ in nil }
+        var problems: [String] = []
+        for inst in heldAtTaxStart where data.taxStartValues[inst.id] == nil && !taxStartMissing.contains(inst.id) {
+            // The demo feed's prices are made up: no tax figures from them.
+            if config(inst.providerID)?.kind == ProviderRegistry.demo { continue }
+            guard let p = try? provider(inst.providerID) else { problems.append("\(inst.symbol): its data provider was removed"); continue }
+            let range = DateInterval(start: ts.date.addingTimeInterval(-21 * 86_400), end: ts.date)
+            do {
+                let bars = try await cache.bars(provider: p, symbol: inst.symbol, interval: .d1, range: range)
+                guard let last = bars.last(where: { $0.time < ts.date && $0.close > 0 }) else {
+                    taxStartMissing.insert(inst.id)
+                    problems.append("\(inst.symbol): no price for the end of \(Calendar.utcGregorian.component(.year, from: ts.valueDate))")
+                    continue
+                }
+                // Not over a value entered meanwhile.
+                if data.taxStartValues[inst.id] == nil {
+                    data.taxStartValues[inst.id] = TaxStartValue(price: last.close, manual: false, date: last.time)
+                }
+            } catch {
+                problems.append("\(inst.symbol): \(error.localizedDescription)")
+            }
+        }
+        return problems
+    }
+}

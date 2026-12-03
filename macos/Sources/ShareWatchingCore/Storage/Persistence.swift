@@ -117,6 +117,9 @@ public struct AppData: Codable, Sendable {
     public var brokers: [BrokerConfiguration] = []
     public var activeBrokerID: String?
     public var brokerOrders: [BrokerOrder] = []
+    /// Value per unit on the day before the capital gains tax began (31 December 2025), by
+    /// Instrument.id, in the listing's currency: from the data provider, or as you entered it.
+    public var taxStartValues: [String: TaxStartValue] = [:]
 
     public static var initial: AppData {
         let demo = ProviderConfiguration(id: "demo", kind: ProviderRegistry.demo, name: "Demo (synthetic)")
@@ -127,6 +130,20 @@ public struct AppData: Codable, Sendable {
         return AppData(providers: [demo] + ProviderTemplates.all.map(\.config), activeProviderID: "demo",
                        watchlists: [Watchlist(name: "Watchlist", items: Array(items))],
                        transactions: [], costMethod: .fifo, chart: ChartSettings(), refreshSeconds: 30)
+    }
+}
+
+/// An instrument's value when the capital gains tax began.
+public struct TaxStartValue: Codable, Hashable, Sendable {
+    public var price: Double
+    /// Entered by you (from the bank's statement); otherwise the data provider's close.
+    public var manual: Bool
+    /// The day of the close used (the last trading day of 2025).
+    public var date: Date?
+    public init(price: Double, manual: Bool, date: Date? = nil) {
+        self.price = price
+        self.manual = manual
+        self.date = date
     }
 }
 
@@ -170,6 +187,7 @@ extension AppData {
         brokers = (try? c.decodeIfPresent([Lossy<BrokerConfiguration>].self, forKey: .brokers))?.compactMap(\.value) ?? []
         activeBrokerID = try? c.decodeIfPresent(String.self, forKey: .activeBrokerID)
         brokerOrders = (try? c.decodeIfPresent([Lossy<BrokerOrder>].self, forKey: .brokerOrders))?.compactMap(\.value) ?? []
+        taxStartValues = (try? c.decodeIfPresent([String: Lossy<TaxStartValue>].self, forKey: .taxStartValues))?.compactMapValues(\.value) ?? [:]
     }
 
     /// The chart setup a symbol is shown with: its own, or the general one.
