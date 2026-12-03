@@ -174,17 +174,26 @@ struct TriggerEditor: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
-            TextField("Name", text: $rule.name, prompt: Text(TriggerRule(a: rule.a, op: rule.op, b: rule.b).title(specs: specs)))
+            TextField("Name", text: $rule.name, prompt: Text(TriggerRule(a: rule.a, op: rule.op, b: rule.b, b2: rule.b2).title(specs: specs)))
             Picker("When", selection: Binding(get: { tag(rule.a) }, set: { rule.a = operand($0, current: rule.a) })) {
                 options(allowValue: false)
             }
             Picker("", selection: $rule.op) { ForEach(TriggerOp.allCases) { Text($0.rawValue).tag($0) } }
                 .labelsHidden()
-            Picker("Than", selection: Binding(get: { tag(rule.b) }, set: { rule.b = operand($0, current: rule.b) })) {
+            Picker(rule.op.isRange ? "From" : "Than", selection: Binding(get: { tag(rule.b) }, set: { rule.b = operand($0, current: rule.b) })) {
                 options(allowValue: true)
             }
             if case .value(let v) = rule.b {
                 TextField("Value", value: Binding(get: { v }, set: { rule.b = .value($0) }), format: .number)
+            }
+            if rule.op.isRange {
+                let b2 = rule.b2 ?? .value(0)
+                Picker("To", selection: Binding(get: { tag(b2) }, set: { rule.b2 = operand($0, current: b2) })) {
+                    options(allowValue: true)
+                }
+                if case .value(let v) = b2 {
+                    TextField("Value", value: Binding(get: { v }, set: { rule.b2 = .value($0) }), format: .number)
+                }
             }
             if rule.op.isCross == false {
                 Text("Marks the first bar of each stretch where it holds.").font(.caption).foregroundStyle(.secondary)
@@ -282,7 +291,7 @@ struct Scorecard: View {
 
     var alertCondition: AlertCondition? {
         if let a = IndicatorAlert(trigger: rule, specs: specs) { return .indicator(a) }
-        if case .price(.close) = rule.a, case .value(let v) = rule.b {
+        if !rule.op.isRange, case .price(.close) = rule.a, case .value(let v) = rule.b {
             return rule.op == .crossesAbove || rule.op == .isAbove ? .priceAbove(v) : .priceBelow(v)
         }
         return nil

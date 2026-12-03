@@ -16,8 +16,12 @@ public enum TriggerOp: String, Codable, CaseIterable, Identifiable, Sendable {
     case crossesBelow = "crosses below"
     case isAbove = "is above"
     case isBelow = "is below"
+    case isInside = "is between"
+    case isOutside = "is outside"
     public var id: String { rawValue }
     public var isCross: Bool { self == .crossesAbove || self == .crossesBelow }
+    /// Compares A with a range from B to B2.
+    public var isRange: Bool { self == .isInside || self == .isOutside }
 }
 
 public enum TriggerMarker: String, Codable, CaseIterable, Identifiable, Sendable {
@@ -43,13 +47,15 @@ public struct TriggerRule: Codable, Hashable, Identifiable, Sendable {
     public var a: TriggerOperand
     public var op: TriggerOp
     public var b: TriggerOperand
+    /// The range's other end, for "is between" / "is outside" (nil in older files).
+    public var b2: TriggerOperand?
     public var marker: TriggerMarker
     public var color: String
     /// Shade the bars while the condition holds.
     public var background: Bool
 
     public init(id: UUID = UUID(), name: String = "", enabled: Bool = true, a: TriggerOperand = .price(.close),
-                op: TriggerOp = .crossesAbove, b: TriggerOperand, marker: TriggerMarker = .arrowUp,
+                op: TriggerOp = .crossesAbove, b: TriggerOperand, b2: TriggerOperand? = nil, marker: TriggerMarker = .arrowUp,
                 color: String = "#34C759", background: Bool = false) {
         self.id = id
         self.name = name
@@ -57,6 +63,7 @@ public struct TriggerRule: Codable, Hashable, Identifiable, Sendable {
         self.a = a
         self.op = op
         self.b = b
+        self.b2 = b2
         self.marker = marker
         self.color = color
         self.background = background
@@ -74,7 +81,11 @@ public struct TriggerRule: Codable, Hashable, Identifiable, Sendable {
     }
 
     public func title(specs: [IndicatorSpec]) -> String {
-        name.isEmpty ? "\(operandName(a, specs: specs)) \(op.rawValue) \(operandName(b, specs: specs))" : name
+        guard name.isEmpty else { return name }
+        if op.isRange {
+            return "\(operandName(a, specs: specs)) \(op.rawValue) \(operandName(b, specs: specs)) and \(operandName(b2 ?? b, specs: specs))"
+        }
+        return "\(operandName(a, specs: specs)) \(op.rawValue) \(operandName(b, specs: specs))"
     }
 }
 
@@ -99,11 +110,18 @@ public enum TriggerEngine {
 
     public static func evaluate(_ r: TriggerRule, bars: [Bar], outputs: [UUID: IndicatorOutput]) -> TriggerResult {
         let a = values(r.a, bars: bars, outputs: outputs), b = values(r.b, bars: bars, outputs: outputs)
+        let c = values(r.b2 ?? r.b, bars: bars, outputs: outputs)
         let above = r.op == .crossesAbove || r.op == .isAbove
         var holds = [Bool?](repeating: nil, count: bars.count)
         for i in bars.indices {
             guard i < a.count, i < b.count, let x = a[i], let y = b[i] else { continue }
-            holds[i] = above ? x > y : x < y
+            if r.op.isRange {
+                guard i < c.count, let z = c[i] else { continue }
+                let inside = x > min(y, z) && x < max(y, z)
+                holds[i] = r.op == .isInside ? inside : !inside
+            } else {
+                holds[i] = above ? x > y : x < y
+            }
         }
         var hits: [Int] = []
         for i in bars.indices.dropFirst() where holds[i] == true {
@@ -111,7 +129,7 @@ public enum TriggerEngine {
             case .crossesAbove, .crossesBelow:
                 // A cross needs both bars defined and the side to change.
                 if holds[i - 1] == false { hits.append(i) }
-            case .isAbove, .isBelow:
+            case .isAbove, .isBelow, .isInside, .isOutside:
                 if holds[i - 1] != true { hits.append(i) }
             }
         }
@@ -192,7 +210,7 @@ extension IndicatorAlert {
             if case .line(let id, _) = o { return specs.first { $0.id == id } }
             return nil
         }
-        guard let s = spec(r.a) ?? spec(r.b) else { return nil }
+        guard !r.op.isRange, let s = spec(r.a) ?? spec(r.b) else { return nil }
         // Both lines must come from the same indicator: an alert holds one copy of its settings.
         if let sa = spec(r.a), let sb = spec(r.b), sa.id != sb.id { return nil }
         let above = r.op == .crossesAbove || r.op == .isAbove

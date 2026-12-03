@@ -39,6 +39,15 @@ struct ShareWatchingApp: App {
                     showContext = true
                 }
                 .keyboardShortcut("t", modifiers: [.command, .option])
+                Picker("Chart Style", selection: $model.data.chart.style) {
+                    ForEach(Array(ChartStyle.allCases.enumerated()), id: \.element) { k, st in
+                        if k < 9 {
+                            Text(st.rawValue).tag(st).keyboardShortcut(KeyEquivalent(Character("\(k + 1)")), modifiers: [.command, .control])
+                        } else {
+                            Text(st.rawValue).tag(st)
+                        }
+                    }
+                }
             }
             CommandMenu("Market") {
                 Button("Refresh Quotes") { Task { await model.refreshQuotes(force: true) } }

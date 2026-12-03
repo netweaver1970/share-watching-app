@@ -34,6 +34,10 @@ public struct ChartSettings: Codable, Hashable, Sendable {
     public var indicators: [IndicatorSpec]?
     /// Trigger rules on the chart's price and indicator lines (nil in older files).
     public var triggers: [TriggerRule]?
+    /// Renko brick size in price; nil or 0 = the 14-bar ATR at load.
+    public var renkoBox: Double?
+    /// Kagi reversal in percent (default 4).
+    public var kagiPercent: Double?
     public init() {}
 
     public var specs: [IndicatorSpec] {

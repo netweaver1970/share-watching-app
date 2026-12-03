@@ -8,6 +8,13 @@ import SwiftUI
 
 struct Computed {
     var bars: [Bar] = []
+    /// What indicators and triggers run on: the raw bars, or the bricks/lines of Renko and Kagi
+    /// (they have no time axis, so lines computed on time bars would not line up).
+    var base: [Bar] = []
+    /// Kagi: thick (yang) segments.
+    var yang: [Bool] = []
+    /// Renko: the box size used.
+    var box: Double?
     var outputs: [IndicatorOutput] = []
     /// Every indicator, hidden ones too: triggers may use them.
     var allOutputs: [UUID: IndicatorOutput] = [:]
@@ -16,11 +23,22 @@ struct Computed {
     init() {}
 
     init(raw: [Bar], settings s: ChartSettings) {
-        bars = s.style == .heikinAshi ? BarAggregator.heikinAshi(raw) : raw
-        let all = s.specs.map { IndicatorEngine.compute($0, bars: raw, intraday: s.interval.isIntraday) }
+        switch s.style {
+        case .heikinAshi:
+            bars = BarAggregator.heikinAshi(raw); base = raw
+        case .renko:
+            let r = BarAggregator.renko(raw, box: s.renkoBox ?? 0)
+            bars = r.bricks; base = r.bricks; box = r.box
+        case .kagi:
+            let k = BarAggregator.kagi(raw, percent: s.kagiPercent ?? 4)
+            bars = k.lines; base = k.lines; yang = k.yang
+        default:
+            bars = raw; base = raw
+        }
+        let all = s.specs.map { IndicatorEngine.compute($0, bars: base, intraday: s.interval.isIntraday && !s.style.timeless) }
         allOutputs = Dictionary(uniqueKeysWithValues: all.map { ($0.id, $0) })
         outputs = all.filter(\.spec.visible)
-        triggers = s.triggerRules.filter(\.enabled).map { TriggerEngine.evaluate($0, bars: raw, outputs: allOutputs) }
+        triggers = s.triggerRules.filter(\.enabled).map { TriggerEngine.evaluate($0, bars: base, outputs: allOutputs) }
     }
 
     var overlays: [IndicatorOutput] { outputs.filter { $0.spec.kind.overlay } }
@@ -61,6 +79,7 @@ struct ChartScreen: View {
     @State private var visible = 150
     @State private var zoomBase: Int?
     @State private var paneWidth: CGFloat = 800
+    @State private var priceHeight: CGFloat = 400
 
     /// Swift Charts only draws fixed-width marks on a numeric axis, so bar width follows the zoom.
     var barWidth: CGFloat { max(1, (paneWidth - 60) / CGFloat(visible + 2) * 0.72) }
@@ -99,7 +118,7 @@ struct ChartScreen: View {
                 if inspectorTab == "indicators" {
                     IndicatorBuilder(instrument: instrument)
                 } else if inspectorTab == "triggers" {
-                    TriggerBuilder(instrument: instrument, bars: raw, outputs: computed.allOutputs, interval: settings.interval)
+                    TriggerBuilder(instrument: instrument, bars: computed.base, outputs: computed.allOutputs, interval: settings.interval)
                 } else {
                     ContextPanel(instrument: instrument)
                 }
@@ -108,7 +127,16 @@ struct ChartScreen: View {
         }
         .toolbar { toolbar }
         .task(id: LoadKey(instrument: instrument.id, interval: settings.interval)) { await load() }
-        .onChange(of: settings) { computed = Computed(raw: raw, settings: settings) }
+        .onChange(of: settings) {
+            let before = computed.bars.count
+            computed = Computed(raw: raw, settings: settings)
+            // Renko and Kagi have far fewer bars than time charts: show the latest ones again.
+            if computed.bars.count != before {
+                let n = computed.bars.count
+                visible = n > before ? min(max(visible, 150), n) : max(min(visible, n), 20)
+                scrollX = max(0, computed.bars.count - visible)
+            }
+        }
         .navigationTitle(instrument.symbol)
         .navigationSubtitle(instrument.name)
     }
@@ -214,7 +242,19 @@ struct ChartScreen: View {
             Picker("Style", selection: $model.data.chart.style) {
                 ForEach(ChartStyle.allCases) { Text($0.rawValue).tag($0) }
             }
-            .frame(width: 120)
+            .frame(width: 130)
+            if settings.style == .renko {
+                TextField("Box", value: Binding(get: { model.data.chart.renkoBox.flatMap { $0 > 0 ? $0 : nil } },
+                                                set: { model.data.chart.renkoBox = $0 }),
+                          format: .number, prompt: Text(computed.box.map { "ATR \(Fmt.price($0))" } ?? "ATR"))
+                    .frame(width: 90)
+                    .help("Brick size in price. Empty: the 14-bar average true range")
+            } else if settings.style == .kagi {
+                TextField("Reversal %", value: Binding(get: { model.data.chart.kagiPercent }, set: { model.data.chart.kagiPercent = $0 }),
+                          format: .number, prompt: Text("4 %"))
+                    .frame(width: 70)
+                    .help("The line turns when the close moves back this many percent from its extreme")
+            }
 
             Menu {
                 Toggle("Volume", isOn: $model.data.chart.showVolume)
@@ -305,25 +345,7 @@ struct ChartScreen: View {
         let style = settings.style
         return Chart {
             ForEach(Array(domainRangeExtended), id: \.self) { i in
-                let b = bars[i]
-                let up = b.close >= b.open
-                switch style {
-                case .candles, .heikinAshi, .ohlc:
-                    RuleMark(x: .value("Bar", i), yStart: .value("Low", b.low), yEnd: .value("High", b.high))
-                        .foregroundStyle(up ? Color.green : Color.red).lineStyle(StrokeStyle(lineWidth: 1))
-                    RectangleMark(x: .value("Bar", i), yStart: .value("Open", b.open), yEnd: .value("Close", b.close),
-                                  width: .fixed(style == .ohlc ? max(1, barWidth * 0.3) : barWidth))
-                        .foregroundStyle(up ? Color.green : Color.red)
-                case .line:
-                    LineMark(x: .value("Bar", i), y: .value("Close", b.close), series: .value("S", "Close"))
-                        .foregroundStyle(Color.accentColor)
-                case .area:
-                    AreaMark(x: .value("Bar", i), yStart: .value("Min", priceDomain.lowerBound), yEnd: .value("Close", b.close))
-                        .foregroundStyle(LinearGradient(colors: [.accentColor.opacity(0.35), .accentColor.opacity(0.02)],
-                                                        startPoint: .top, endPoint: .bottom))
-                    LineMark(x: .value("Bar", i), y: .value("Close", b.close), series: .value("S", "Close"))
-                        .foregroundStyle(Color.accentColor)
-                }
+                barMarks(i)
             }
             ForEach(computed.triggers.filter(\.rule.background), id: \.rule.id) { t in triggerBands(t) }
             ForEach(computed.overlays) { o in indicatorLines(o) }
@@ -336,8 +358,113 @@ struct ChartScreen: View {
             }
         }
         .chartYScale(domain: priceDomain)
+        .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { priceHeight = $0 }
         .overlay(alignment: .topLeading) { legend(computed.overlays) }
         .modifier(SharedX(model: self))
+    }
+
+    @ChartContentBuilder
+    func barMarks(_ i: Int) -> some ChartContent {
+        let b = computed.bars[i]
+        let up = b.close >= b.open
+        switch settings.style {
+        case .candles, .heikinAshi, .ohlc, .volumeCandles:
+            styleMarks0(i, b, up)
+        case .hollow:
+            styleMarks1(i, b, up)
+        case .renko:
+            styleMarks2(i, b, up)
+        case .kagi:
+            styleMarks3(i, b, up)
+        case .stepLine:
+            styleMarks4(i, b, up)
+        case .line:
+            styleMarks5(i, b, up)
+        case .area:
+            styleMarks6(i, b, up)
+        }
+    }
+
+    @ChartContentBuilder
+    func styleMarks0(_ i: Int, _ b: Bar, _ up: Bool) -> some ChartContent {
+        let bars = computed.bars
+        let style = settings.style
+        RuleMark(x: .value("Bar", i), yStart: .value("Low", b.low), yEnd: .value("High", b.high))
+            .foregroundStyle(up ? Color.green : Color.red).lineStyle(StrokeStyle(lineWidth: 1))
+        RectangleMark(x: .value("Bar", i), yStart: .value("Open", b.open), yEnd: .value("Close", b.close),
+                      width: .fixed(style == .ohlc ? max(1, barWidth * 0.3) : style == .volumeCandles ? volumeWidth(b) : barWidth))
+            .foregroundStyle(up ? Color.green : Color.red)
+    }
+    @ChartContentBuilder
+    func styleMarks1(_ i: Int, _ b: Bar, _ up: Bool) -> some ChartContent {
+        let bars = computed.bars
+        let style = settings.style
+        // Colour: close against the previous close. Hollow: the close is above the open.
+        let color = i > 0 && b.close < bars[i - 1].close ? Color.red : Color.green
+        RuleMark(x: .value("Bar", i), yStart: .value("Low", b.low), yEnd: .value("High", b.high))
+            .foregroundStyle(color).lineStyle(StrokeStyle(lineWidth: 1))
+        RectangleMark(x: .value("Bar", i), yStart: .value("Open", b.open), yEnd: .value("Close", b.close), width: .fixed(barWidth))
+            .foregroundStyle(color)
+        if b.close > b.open, barWidth > 3 {
+            let inset = (priceDomain.upperBound - priceDomain.lowerBound) / Double(max(priceHeight, 1)) * 1.2
+            if b.close - b.open > 2 * inset {
+                RectangleMark(x: .value("Bar", i), yStart: .value("Open", b.open + inset), yEnd: .value("Close", b.close - inset),
+                              width: .fixed(barWidth - 2.4))
+                    .foregroundStyle(Color(nsColor: .windowBackgroundColor))
+            }
+        }
+    }
+    @ChartContentBuilder
+    func styleMarks2(_ i: Int, _ b: Bar, _ up: Bool) -> some ChartContent {
+        let bars = computed.bars
+        let style = settings.style
+        RectangleMark(x: .value("Bar", i), yStart: .value("Open", b.open), yEnd: .value("Close", b.close),
+                      width: .fixed(max(1, barWidth / 0.72 * 0.9)))
+            .foregroundStyle(up ? Color.green : Color.red)
+    }
+    @ChartContentBuilder
+    func styleMarks3(_ i: Int, _ b: Bar, _ up: Bool) -> some ChartContent {
+        let bars = computed.bars
+        let style = settings.style
+        let thick = computed.yang.indices.contains(i) && computed.yang[i]
+        RuleMark(x: .value("Bar", i), yStart: .value("Open", b.open), yEnd: .value("Close", b.close))
+            .foregroundStyle(thick ? Color.green : Color.red).lineStyle(StrokeStyle(lineWidth: thick ? 3 : 1.2))
+        if i > 0 {
+            let prevThick = computed.yang.indices.contains(i - 1) && computed.yang[i - 1]
+            RuleMark(xStart: .value("Bar", i - 1), xEnd: .value("Bar", i), y: .value("Turn", b.open))
+                .foregroundStyle(prevThick ? Color.green : Color.red).lineStyle(StrokeStyle(lineWidth: prevThick ? 3 : 1.2))
+        }
+    }
+    @ChartContentBuilder
+    func styleMarks4(_ i: Int, _ b: Bar, _ up: Bool) -> some ChartContent {
+        let bars = computed.bars
+        let style = settings.style
+        LineMark(x: .value("Bar", i), y: .value("Close", b.close), series: .value("S", "Close"))
+            .foregroundStyle(Color.accentColor).interpolationMethod(.stepEnd)
+    }
+    @ChartContentBuilder
+    func styleMarks5(_ i: Int, _ b: Bar, _ up: Bool) -> some ChartContent {
+        let bars = computed.bars
+        let style = settings.style
+        LineMark(x: .value("Bar", i), y: .value("Close", b.close), series: .value("S", "Close"))
+            .foregroundStyle(Color.accentColor)
+    }
+    @ChartContentBuilder
+    func styleMarks6(_ i: Int, _ b: Bar, _ up: Bool) -> some ChartContent {
+        let bars = computed.bars
+        let style = settings.style
+        AreaMark(x: .value("Bar", i), yStart: .value("Min", priceDomain.lowerBound), yEnd: .value("Close", b.close))
+            .foregroundStyle(LinearGradient(colors: [.accentColor.opacity(0.35), .accentColor.opacity(0.02)],
+                                            startPoint: .top, endPoint: .bottom))
+        LineMark(x: .value("Bar", i), y: .value("Close", b.close), series: .value("S", "Close"))
+            .foregroundStyle(Color.accentColor)
+    }
+
+    /// Volume candles: the body is as wide as the bar's volume against the largest in view.
+    func volumeWidth(_ b: Bar) -> CGFloat {
+        let maxV = domainRange.compactMap { computed.bars[$0].volume }.max() ?? 0
+        guard let v = b.volume, maxV > 0 else { return barWidth * 0.5 }
+        return max(1, barWidth * (0.15 + 0.85 * CGFloat(v / maxV)))
     }
 
     /// One bar of margin either side so marks at the edges are not clipped mid-way.
@@ -418,7 +545,7 @@ struct ChartScreen: View {
     func indicatorPane(_ o: IndicatorOutput) -> some View {
         let vals = domainRange.flatMap { i in o.lines.compactMap { $0.values.indices.contains(i) ? $0.values[i] : nil } } + o.spec.levels
         let lo = vals.min() ?? 0, hi = vals.max() ?? 1
-        let pad = max((hi - lo) * 0.08, 1e-9)
+        let pad = max((hi - lo) * 0.08, abs(hi) * 0.01, 1e-6)
         let domain = o.fixedRange ?? ((lo - pad)...(hi + pad))
         return Chart {
             ForEach(o.spec.levels, id: \.self) { lv in

@@ -53,6 +53,85 @@ public enum BarAggregator {
         }
     }
 
+    /// Renko bricks: a new brick each time the close moves a full box beyond the last brick
+    /// (two boxes to turn). Each brick's time is when it started forming; volume is summed.
+    /// `box` ≤ 0 uses the 14-bar ATR of the last bar.
+    public static func renko(_ bars: [Bar], box: Double) -> (bricks: [Bar], box: Double) {
+        guard let first = bars.first else { return ([], box) }
+        var size = box
+        if !(size > 0) { size = Indicators.atr(bars, 14).last.flatMap { $0 } ?? 0 }
+        if !(size > 0) { size = max(abs(first.close) * 0.01, 1e-9) }
+        var out: [Bar] = []
+        var base = (first.close / size).rounded(.down) * size
+        var dir = 0
+        var start = first.time
+        var vol: Double?
+        for b in bars {
+            if let v = b.volume { vol = (vol ?? 0) + v }
+            while true {
+                let upNeed = dir >= 0 ? base + size : base + 2 * size
+                let downNeed = dir <= 0 ? base - size : base - 2 * size
+                if b.close >= upNeed {
+                    let o = dir >= 0 ? base : base + size
+                    out.append(Bar(time: start, open: o, high: o + size, low: o, close: o + size, volume: vol))
+                    base = o + size; dir = 1
+                } else if b.close <= downNeed {
+                    let o = dir <= 0 ? base : base - size
+                    out.append(Bar(time: start, open: o, high: o, low: o - size, close: o - size, volume: vol))
+                    base = o - size; dir = -1
+                } else { break }
+                start = b.time
+                vol = nil
+            }
+        }
+        return (out, size)
+    }
+
+    /// Kagi lines: the line follows the close until it turns back by `percent` from its extreme.
+    /// Each segment runs open → close; `yang` (thick) after it broke the previous high, until it
+    /// breaks the previous low. The last segment is still forming.
+    public static func kagi(_ bars: [Bar], percent: Double) -> (lines: [Bar], yang: [Bool]) {
+        guard let first = bars.first else { return ([], []) }
+        let pct = percent > 0 ? percent : 4
+        func rev(_ p: Double) -> Double { abs(p) * pct / 100 }
+        var startPx = first.close, extreme = first.close
+        var dir = 0
+        var segStart = first.time, extTime = first.time
+        var lastHigh: Double?, lastLow: Double?
+        var yangNow = false
+        var vol: Double?
+        var lines: [Bar] = [], yang: [Bool] = []
+        func emit() {
+            lines.append(Bar(time: segStart, open: startPx, high: max(startPx, extreme), low: min(startPx, extreme), close: extreme, volume: vol))
+            yang.append(yangNow)
+        }
+        for b in bars {
+            let px = b.close
+            if let v = b.volume { vol = (vol ?? 0) + v }
+            if dir == 0 {
+                if abs(px - startPx) >= rev(startPx) { dir = px > startPx ? 1 : -1; extreme = px; extTime = b.time }
+                continue
+            }
+            if (dir > 0 && px > extreme) || (dir < 0 && px < extreme) { extreme = px; extTime = b.time; continue }
+            if abs(extreme - px) >= rev(extreme) {
+                if dir > 0 {
+                    if let h = lastHigh, extreme > h { yangNow = true }
+                    lastHigh = extreme
+                } else {
+                    if let l = lastLow, extreme < l { yangNow = false }
+                    lastLow = extreme
+                }
+                emit()
+                vol = nil
+                startPx = extreme; segStart = extTime
+                dir = -dir
+                extreme = px; extTime = b.time
+            }
+        }
+        if dir != 0 { emit() }
+        return (lines, yang)
+    }
+
     /// Heikin Ashi transform of regular bars.
     public static func heikinAshi(_ bars: [Bar]) -> [Bar] {
         var out: [Bar] = []

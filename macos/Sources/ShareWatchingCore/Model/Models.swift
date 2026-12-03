@@ -111,6 +111,9 @@ public struct Quote: Codable, Hashable, Sendable {
 }
 
 public enum ChartStyle: String, Codable, CaseIterable, Identifiable, Sendable {
-    case candles = "Candles", ohlc = "Bars", line = "Line", area = "Area", heikinAshi = "Heikin Ashi"
+    case candles = "Candles", hollow = "Hollow Candles", volumeCandles = "Volume Candles", ohlc = "Bars"
+    case line = "Line", stepLine = "Stepped Line", area = "Area", heikinAshi = "Heikin Ashi", renko = "Renko", kagi = "Kagi"
     public var id: String { rawValue }
+    /// Renko and Kagi draw price moves, not time: one brick or line per move, however long it took.
+    public var timeless: Bool { self == .renko || self == .kagi }
 }

@@ -789,3 +789,35 @@ final class FakeHTTP: @unchecked Sendable {
         #expect(o[0].limit >= o[0].price)
     }
 }
+
+@Suite struct ChartTypeTests {
+    func bars(_ closes: [Double]) -> [Bar] {
+        closes.enumerated().map { i, c in Bar(time: Date(timeIntervalSince1970: Double(i) * 86_400), open: c, high: c, low: c, close: c, volume: 10) }
+    }
+
+    @Test func renkoTurnsOnTwoBoxes() {
+        let r = BarAggregator.renko(bars([100, 101, 102, 103, 105, 104, 101, 100]), box: 1)
+        #expect(r.box == 1)
+        #expect(r.bricks.map(\.close) == [101, 102, 103, 104, 105, 103, 102, 101, 100])
+        // The first brick down starts one box below the top: a turn needs two boxes.
+        #expect(r.bricks[5].open == 104)
+        #expect(r.bricks.map(\.volume).compactMap { $0 }.reduce(0, +) == 80)
+    }
+
+    @Test func kagiYangAfterNewHigh() {
+        let k = BarAggregator.kagi(bars([100, 106, 110, 104, 103, 112, 100]), percent: 5)
+        #expect(k.lines.map(\.open) == [100, 110, 103, 112])
+        #expect(k.lines.map(\.close) == [110, 103, 112, 100])
+        #expect(k.yang == [false, false, true, true])
+    }
+
+    @Test func rangeTriggers() {
+        let b = bars([5, 12, 15, 25, 18, 9])
+        let inside = TriggerRule(a: .price(.close), op: .isInside, b: .value(20), b2: .value(10))
+        #expect(TriggerEngine.evaluate(inside, bars: b, outputs: [:]).hits == [1, 4])
+        let outside = TriggerRule(a: .price(.close), op: .isOutside, b: .value(10), b2: .value(20))
+        #expect(TriggerEngine.evaluate(outside, bars: b, outputs: [:]).hits == [3, 5])
+        #expect(inside.title(specs: []) == "Price is between 20 and 10")
+        #expect(IndicatorAlert(trigger: inside, specs: []) == nil)
+    }
+}
