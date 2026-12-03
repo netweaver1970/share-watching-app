@@ -1305,3 +1305,101 @@ final class FakeHTTP: @unchecked Sendable {
         #expect(l.opacity == 1 && l.name == "Drawings" && !l.locked)
     }
 }
+
+/// Records what the planner sent; answers by path.
+actor PlannerTransport {
+    var sent: [String] = []
+    var gate: CheckedContinuation<Void, Never>?
+    var holdFirst = false
+    func record(_ u: URL) { sent.append(u.path + (u.query.map { "?" + $0 } ?? "")) }
+    func answer(_ r: URLRequest) async -> (Data, Int) {
+        record(r.url!)
+        if r.url!.path.hasSuffix("/user") {
+            return (Data(#"{"subscriptionType":"free","apiRequests":15,"dailyRateLimit":100,"extraLimit":0,"apiRequestsDate":"2026-12-03"}"#.utf8), 200)
+        }
+        try? await Task.sleep(for: .milliseconds(30))
+        return (Data("[]".utf8), 200)
+    }
+}
+
+@Suite struct EODHDPlannerTests {
+    static let noon = Date(timeIntervalSince1970: 1_796_299_200)   // 2026-12-03 12:00 GMT
+    func url(_ p: String) -> URLRequest { URLRequest(url: URL(string: "https://eodhd.com/api/\(p)&api_token=k&fmt=json")!) }
+    func planner(_ t: PlannerTransport, maxActive: Int = 6) -> EODHDPlanner {
+        EODHDPlanner(transport: { await t.answer($0) }, maxActive: maxActive, perMinute: 60_000,
+                     now: { Self.noon }, sleep: { _ in })
+    }
+
+    @Test func costs() {
+        #expect(EODHDPlanner.cost(URL(string: "https://eodhd.com/api/user?api_token=k")!) == 0)
+        #expect(EODHDPlanner.cost(URL(string: "https://eodhd.com/api/eod/AAPL.US?from=x")!) == 1)
+        #expect(EODHDPlanner.cost(URL(string: "https://eodhd.com/api/intraday/AAPL.US?x=1")!) == 5)
+        #expect(EODHDPlanner.cost(URL(string: "https://eodhd.com/api/real-time/A.US?s=B.US,C.US")!) == 3)
+        #expect(EODHDPlanner.cost(URL(string: "https://eodhd.com/api/fundamentals/A.US")!) == 10)
+    }
+
+    @Test func userSetsTheAllowanceAndCallsCount() async throws {
+        let t = PlannerTransport(), p = planner(t)
+        _ = try await p.fetch(url("user?x=1"))
+        var b = await p.currentBudget()
+        #expect(b.limit == 100 && b.used == 15 && b.subscription == "free" && b.reserve == 10)
+        _ = try await p.fetch(url("eod/A.US?x=1"))
+        _ = try await p.fetch(url("intraday/A.US?x=1"))
+        b = await p.currentBudget()
+        #expect(b.used == 21 && b.remaining == 79)
+    }
+
+    @Test func identicalRequestsShareOneCall() async throws {
+        let t = PlannerTransport(), p = planner(t)
+        async let a = p.fetch(url("eod/A.US?x=1"))
+        async let b = p.fetch(url("eod/A.US?x=1"))
+        _ = try await (a, b)
+        #expect(await t.sent.count == 1)
+    }
+
+    @Test func backgroundIsHeldBackToKeepTheReserve() async throws {
+        let t = PlannerTransport(), p = planner(t)
+        _ = try await p.fetch(url("user?x=1"))      // 85 left
+        await p.setReserve(percent: 80)             // capped at 50%: 50 kept
+        for i in 0..<7 { _ = try await p.fetch(url("intraday/S\(i).US?x=1")) }   // 35 spent: 50 left
+        do {
+            _ = try await RequestPriority.$current.withValue(.background) { try await p.fetch(url("intraday/A.US?x=1")) }
+            Issue.record("expected it to be held back")
+        } catch let e as ProviderError {
+            guard case .heldBack = e else { Issue.record("wrong error \(e)"); return }
+        }
+        // What you open still goes.
+        let (_, s) = try await p.fetch(url("intraday/A.US?x=2"))
+        #expect(s == 200)
+        #expect(await p.currentBudget().heldBack == 1)
+    }
+
+    @Test func waitingRequestsGoByPriority() async throws {
+        let t = PlannerTransport(), p = planner(t, maxActive: 1)
+        // One slot: the first takes it; then background, refresh and interactive wait.
+        async let first: (Data, Int) = p.fetch(url("eod/FIRST.US?x=1"))
+        try await Task.sleep(for: .milliseconds(5))
+        async let bg: (Data, Int) = RequestPriority.$current.withValue(.background) { try await p.fetch(url("eod/BG.US?x=1")) }
+        try await Task.sleep(for: .milliseconds(5))
+        async let rf: (Data, Int) = RequestPriority.$current.withValue(.refresh) { try await p.fetch(url("eod/RF.US?x=1")) }
+        try await Task.sleep(for: .milliseconds(5))
+        async let ui: (Data, Int) = p.fetch(url("eod/UI.US?x=1"))
+        _ = try await (first, bg, rf, ui)
+        let order = await t.sent.map { $0.components(separatedBy: "/").last!.components(separatedBy: "?").first! }
+        #expect(order == ["FIRST.US", "UI.US", "RF.US", "BG.US"])
+    }
+
+    @Test func exhaustedRefusesAllButInteractive() async throws {
+        let t = PlannerTransport(), p = EODHDPlanner(transport: { r in
+            await t.record(r.url!)
+            return (Data("limit".utf8), 402)
+        }, perMinute: 60_000, now: { Self.noon }, sleep: { _ in })
+        _ = try await p.fetch(url("eod/A.US?x=1"))
+        #expect(await p.currentBudget().exhausted)
+        let (_, s) = try await RequestPriority.$current.withValue(.refresh) { try await p.fetch(url("eod/B.US?x=1")) }
+        #expect(s == 402)
+        #expect(await t.sent.count == 1)            // not sent
+        _ = try await p.fetch(url("eod/C.US?x=1"))  // you asked: tried anyway
+        #expect(await t.sent.count == 2)
+    }
+}

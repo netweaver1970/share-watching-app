@@ -189,7 +189,8 @@ struct AdvisorView: View {
 
     func loadContexts(_ hs: [AdvisorHolding]) async {
         for h in hs where contexts[h.id] == nil {
-            guard let inst = model.instrument(h.id), let bars = try? await model.dailyBars(inst), !bars.isEmpty,
+            guard let inst = model.instrument(h.id),
+                  let bars = try? await RequestPriority.$current.withValue(.backfill, operation: { try await model.dailyBars(inst) }), !bars.isEmpty,
                   let c = ContextAnalysis.context(bars, livePrice: model.quotes[h.id]?.price) else { continue }
             contexts[h.id] = c
         }

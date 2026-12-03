@@ -208,6 +208,8 @@ struct ProviderEditor: View {
                     .font(.caption).foregroundStyle(.secondary)
             }
 
+            if config.kind == ProviderRegistry.eodhd { APICallsSection(config: $config) }
+
             if config.http != nil { CustomHTTPEditor(profile: Binding($config.http)!, extraFields: $config.extraFields) }
             if config.command != nil { CommandEditor(profile: Binding($config.command)!) }
         }
@@ -576,5 +578,29 @@ struct AdvisorSettings: View {
         guard let v = drafts[k], !v.isEmpty else { return }
         failed = model.setLLMKey(v, for: k) ? nil : k
         drafts[k] = nil
+    }
+}
+
+/// EODHD: the daily allowance and the reserve kept for what you open.
+struct APICallsSection: View {
+    @Environment(AppModel.self) private var model
+    @Binding var config: ProviderConfiguration
+
+    var reserve: Binding<Double> {
+        Binding(get: { config.values["reservePercent"].flatMap(Double.init) ?? 10 },
+                set: { config.values["reservePercent"] = $0 == 10 ? nil : String($0) })
+    }
+
+    var body: some View {
+        Section("API calls") {
+            Picker("Keep in reserve", selection: reserve) {
+                ForEach([0.0, 5, 10, 20, 30], id: \.self) { v in Text("\(Int(v))% of the daily allowance").tag(v) }
+            }
+            if let b = model.apiBudgets[config.id], b.known {
+                Text(BudgetBadge.details(b)).font(.caption).foregroundStyle(.secondary)
+            }
+            Text("Requests are planned by priority: what you open first, then the pages you are on, exchange rates, price refreshes and background checks (alerts, triggers). Identical requests share one answer, calls are paced under the per-minute limit, and price refreshes and background checks stop when only the reserve is left.")
+                .font(.caption).foregroundStyle(.secondary)
+        }
     }
 }

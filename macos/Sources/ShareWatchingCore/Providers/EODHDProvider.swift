@@ -21,12 +21,13 @@ public struct EODHDProvider: MarketDataProvider {
                              streaming: realtime == .yes, minPollSeconds: 300)
     }
 
-    public init(id: String, settings: ProviderSettings, fetch: @escaping HTTPFetcher = HTTP.live) throws {
+    /// `fetch` nil: through the key's shared request planner.
+    public init(id: String, settings: ProviderSettings, fetch: HTTPFetcher? = nil) throws {
         guard let key = settings["apiKey"] else { throw ProviderError.notConfigured("EODHD API key") }
         self.id = id
         self.apiKey = key
         self.baseURL = URL(string: settings["baseURL"] ?? "https://eodhd.com/api/")!
-        self.fetch = fetch
+        self.fetch = fetch ?? EODHDPlanner.shared(key: key).fetcher
         self.intraday = settings["plan.intraday"].flatMap(Availability.init(rawValue:)) ?? .unknown
         self.realtime = settings["plan.realtime"].flatMap(Availability.init(rawValue:)) ?? .unknown
     }

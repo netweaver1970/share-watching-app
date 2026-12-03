@@ -226,6 +226,7 @@ struct PlanBadges: View {
             HStack(spacing: 10) {
                 badge("Real-time", f.realtime, yes: "bolt.fill", no: "clock")
                 badge("Intraday", f.intraday, yes: "chart.bar.fill", no: "lock.fill")
+                if let b = model.apiBudgets[pid], b.known { BudgetBadge(budget: b) }
             }
             .help(details(pid, f))
         }
@@ -252,6 +253,26 @@ struct PlanBadges: View {
         case .unknown: lines.append("Intraday: not known yet; learnt from the first intraday request.")
         }
         if let c = f.checked { lines.append("Stream tested \(c.formatted(date: .abbreviated, time: .shortened)).") }
+        if let b = model.apiBudgets[pid], b.known { lines.append(BudgetBadge.details(b)) }
         return lines.joined(separator: "\n")
+    }
+}
+
+/// Calls left today from the EODHD plan's daily allowance.
+struct BudgetBadge: View {
+    var budget: APIBudget
+
+    var body: some View {
+        let low = budget.remaining <= budget.reserve
+        Label("\(budget.remaining.formatted()) calls", systemImage: budget.exhausted ? "xmark.octagon" : "gauge.with.dots.needle.33percent")
+            .foregroundStyle(budget.exhausted ? Color.red : low ? Color.orange : Color.secondary)
+    }
+
+    static func details(_ b: APIBudget) -> String {
+        var s = "API calls today: \(b.used.formatted()) of \(b.limit.formatted()) used, \(b.remaining.formatted()) left (resets at midnight GMT)."
+        s += " \(b.reserve.formatted()) are kept for what you open: price refreshes and background checks stop before that."
+        if b.heldBack > 0 { s += " \(b.heldBack) background request\(b.heldBack == 1 ? "" : "s") held back so far." }
+        if b.exhausted { s += " The allowance is used up: only what you open is still tried." }
+        return s
     }
 }

@@ -65,6 +65,8 @@ public enum ProviderError: LocalizedError, Sendable {
     case quotaExceeded(String)
     /// The provider refused a feature the plan doesn't include (e.g. intraday prices).
     case notInPlan(String)
+    /// The request planner kept a background request back to save calls for what you open.
+    case heldBack(String)
 
     public var errorDescription: String? {
         switch self {
@@ -77,6 +79,7 @@ public enum ProviderError: LocalizedError, Sendable {
         case .unknownSymbol(let s): "Unknown symbol \(s)"
         case .badResponse(let m): "Unexpected response: \(m)"
         case .notInPlan(let what): "Your plan doesn't include \(what)."
+        case .heldBack(let why): "Held back to save API calls (\(why))."
         }
     }
 }

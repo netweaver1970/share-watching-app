@@ -51,6 +51,9 @@ final class AppModel {
     var planProbed: Set<String> = []
     var planProbeRetry: [String: Date] = [:]
     var lastSilenceCheck: Date?
+    /// Each EODHD key's daily allowance as the request planner sees it, by provider id.
+    var apiBudgets: [String: APIBudget] = [:]
+    var budgetSynced: [String: Date] = [:]
 
     let secrets: any SecretStore
     let cache: BarCache
@@ -348,7 +351,13 @@ final class AppModel {
                     if let last = lastPoll[pid], now.timeIntervalSince(last) < every - 1 { continue }
                 }
                 lastPoll[pid] = now
-                group.addTask { (pid, insts, await Result(asyncCatching: { try await p.quotes(for: insts.map(\.symbol)) })) }
+                // ⌘R is something you asked for; the timed polls give way to it.
+                let priority: RequestPriority = force ? .interactive : .refresh
+                group.addTask {
+                    (pid, insts, await Result(asyncCatching: {
+                        try await RequestPriority.$current.withValue(priority) { try await p.quotes(for: insts.map(\.symbol)) }
+                    }))
+                }
             }
             for await (pid, insts, result) in group {
                 switch result {
@@ -411,7 +420,10 @@ final class AppModel {
         if let c = dailyHistory[inst.id], Date.now.timeIntervalSince(c.at) < 900 { return (c.bars, c.includesToday) }
         guard let p = try? provider(inst.providerID) else { return nil }
         let range = DateInterval(start: .now.addingTimeInterval(-400 * 86_400), end: .now)
-        guard let bars = try? await cache.bars(provider: p, symbol: inst.symbol, interval: .d1, range: range), !bars.isEmpty else { return nil }
+        // Alerts and triggers check in the background: they give way to what you open.
+        guard let bars = try? await RequestPriority.$current.withValue(.background, operation: {
+            try await cache.bars(provider: p, symbol: inst.symbol, interval: .d1, range: range)
+        }), !bars.isEmpty else { return nil }
         let today = Calendar.utcGregorian.isDate(bars.last!.time, inSameDayAs: .now)
         dailyHistory[inst.id] = (.now, bars, today)
         return (bars, today)
@@ -670,8 +682,18 @@ extension AppModel {
             let before = data.planFeatures[pid]
             if !planAccountRead.contains(pid), let p = try? provider(pid) as? EODHDProvider {
                 planAccountRead.insert(pid)
+                budgetSynced[pid] = .now
                 if let o = try? await p.account() { EODHDPlan.applyAccount(o, to: &f) }
             }
+            // The allowance: /user again every 30 minutes (free), plus the calls counted since.
+            let planner = EODHDPlanner.shared(key: key)
+            await planner.setReserve(percent: config(pid)?.values["reservePercent"].flatMap(Double.init) ?? 10)
+            if Date.now.timeIntervalSince(budgetSynced[pid] ?? .distantPast) > 1_800, let p = try? provider(pid) as? EODHDProvider {
+                budgetSynced[pid] = .now
+                _ = try? await p.account()
+            }
+            let b = await planner.currentBudget()
+            if apiBudgets[pid] != b { apiBudgets[pid] = b }
             if !planProbed.contains(pid), (planProbeRetry[pid] ?? .distantPast) <= .now {
                 let (a, why) = await EODHDStream.probe(key: key)
                 if a == .unknown { planProbeRetry[pid] = .now.addingTimeInterval(300) } else { planProbed.insert(pid) }

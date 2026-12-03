@@ -228,7 +228,9 @@ struct PlanView: View {
 
     func loadCloses() async {
         for id in model.data.targets.keys {
-            guard let inst = model.instrument(id), let b = try? await model.dailyBars(inst), let c = b.last?.close else { continue }
+            guard let inst = model.instrument(id),
+                  let b = try? await RequestPriority.$current.withValue(.backfill, operation: { try await model.dailyBars(inst) }),
+                  let c = b.last?.close else { continue }
             lastCloses[id] = c
         }
     }
