@@ -80,7 +80,7 @@ All screenshots use the built-in demo feed (synthetic prices).
 - Trading: practice broker, order tickets for any bank in the list, Saxo Bank OpenAPI (SIM and live); orders are
   followed until filled and can be booked into the Portfolio.
 - EODHD: plan detection without spending calls, a request planner (priorities, de-duplication,
-  pacing, back-off, a reserve of the daily allowance), the calls left in the status bar.
+  pacing, back-off, a reserve of the daily allowance), the calls left in the status bar and what they were spent on.
 - Local store: re-opening a chart only asks for bars newer than the stored ones; the Data Browser
   (Market → Data Browser…, ⌥⌘D) queries it like the EODHD API without a single request.
 - API keys live in the macOS Keychain, never in the settings file or exported profiles.
