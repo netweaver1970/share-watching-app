@@ -168,3 +168,24 @@ import Testing
         #expect(FundAllocation.from(["Cash": -5, "Stock US": 105], source: "X", date: .now)?.mix == AssetMix(shares: 105))
     }
 }
+
+@Suite struct FundPageTests {
+    func inst(_ symbol: String, type: String, name: String = "") -> Instrument {
+        Instrument(symbol: symbol, name: name, exchange: "XETRA", currency: "EUR", type: type, providerID: "p")
+    }
+
+    @Test func pages() {
+        #expect(FundPage.justETF(isin: "ie00bk5bqt80").absoluteString == "https://www.justetf.com/en/etf-profile.html?isin=IE00BK5BQT80")
+        #expect(FundPage.justETFSearch(inst("VWCE.XETRA", type: "ETF")).absoluteString
+                == "https://www.justetf.com/en/search.html?search=ETFS&query=VWCE")
+        #expect(FundPage.justETFSearch(inst("", type: "ETF", name: "World & More")).absoluteString
+                == "https://www.justetf.com/en/search.html?search=ETFS&query=World%20%26%20More")
+    }
+
+    @Test func onlyForFunds() {
+        #expect(FundPage.applies(to: inst("VWCE.XETRA", type: "ETF")))
+        #expect(FundPage.applies(to: inst("4GLD.XETRA", type: "ETC")))
+        #expect(!FundPage.applies(to: inst("AAPL.US", type: "Common Stock")))
+    }
+}
+

@@ -70,7 +70,8 @@ All screenshots use the built-in demo feed (synthetic prices).
 - Target allocation: your own groups (US shares, Europe, gold, cash, money held elsewhere…) with a target share each,
   the drift from it, and a what-if: price moves, money in or out, buying or rebalancing towards the targets, other targets
   (once a group with ETFs has a target, Rebalance, the monthly plan and the advisor work over the groups).
-- Asset mix and risk: each holding's split over shares, bonds, gold and cash (guessed from its name, editable), the
+- Asset mix and risk: each holding's split over shares, bonds, gold and cash (from the data provider where it knows
+  the fund, else guessed from its name; editable, with a "Look it up" link to the fund's justETF page), the
   split of everything, the risk level it amounts to next to your profile, and what is held at each bank.
 - Banks and brokers: one list for the whole app (Belfius Re=Bel, MeDirect, Saxo Bank built in, your own added),
   each with its price sheet.

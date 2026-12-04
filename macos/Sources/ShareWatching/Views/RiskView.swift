@@ -10,6 +10,7 @@ struct RiskView: View {
     @Environment(AppModel.self) private var model
     @State private var asking = false
     @State private var askResult: String?
+    @Environment(\.openURL) private var openURL
 
     var body: some View {
         let all = model.assetBreakdown
@@ -157,6 +158,13 @@ struct RiskView: View {
                             if let f = model.data.fundAllocations[inst.id], !f.usable {
                                 Text("\(f.source): mostly \"other\"").font(.caption).foregroundStyle(.orange)
                             }
+                        }
+                        if FundPage.applies(to: inst) {
+                            Button("Look it up") {
+                                Task { openURL(await model.fundPage(inst)) }
+                            }
+                            .buttonStyle(.link).font(.caption)
+                            .help("Opens the fund's page on justETF in your browser: read its split there (Asset allocation, or the holdings for a gold ETC) and type it here. Finding the ISIN can take one API call at EODHD, once a session.")
                         }
                         let t = model.assetMix(inst).total
                         if t < 0.05 {

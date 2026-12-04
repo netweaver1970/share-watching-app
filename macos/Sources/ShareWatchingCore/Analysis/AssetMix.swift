@@ -193,3 +193,27 @@ extension RiskLevel {
         }
     }
 }
+
+/// A page where you can read what a fund holds and type the split yourself: justETF's profile
+/// of the fund (by its ISIN), else a search there. Nothing is fetched: the page opens in your browser.
+public enum FundPage {
+    /// Funds and ETCs have such a page; a company's shares and cash don't.
+    public static func applies(to inst: Instrument) -> Bool {
+        let type = inst.type.lowercased()
+        return !inst.isCash && !(type.contains("stock") || type.contains("common") || type == "share" || type == "shares")
+    }
+
+    public static func justETF(isin: String) -> URL {
+        var c = URLComponents(string: "https://www.justetf.com/en/etf-profile.html")!
+        c.queryItems = [URLQueryItem(name: "isin", value: isin.uppercased())]
+        return c.url!
+    }
+
+    /// A search by the symbol's code (VWCE for VWCE.XETRA), or the name when there is no code.
+    public static func justETFSearch(_ inst: Instrument) -> URL {
+        let code = inst.symbol.split(separator: ".").first.map(String.init) ?? ""
+        var c = URLComponents(string: "https://www.justetf.com/en/search.html")!
+        c.queryItems = [URLQueryItem(name: "search", value: "ETFS"), URLQueryItem(name: "query", value: code.isEmpty ? inst.name : code)]
+        return c.url!
+    }
+}

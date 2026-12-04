@@ -75,6 +75,13 @@ extension AppModel {
         return (asked, found, errors)
     }
 
+    /// The fund's page on justETF, by its ISIN (saved, in the name, or found by the data provider:
+    /// one request at EODHD, once a session), else a search there.
+    func fundPage(_ inst: Instrument) async -> URL {
+        if let found = await findISIN(inst) { return FundPage.justETF(isin: found.isin) }
+        return FundPage.justETFSearch(inst)
+    }
+
     /// Money held elsewhere (from the allocation groups) with what it is.
     var elsewhere: [(AssetClass, Double)] { data.allocation.map { ($0.outsideClass, $0.outside) } }
 
