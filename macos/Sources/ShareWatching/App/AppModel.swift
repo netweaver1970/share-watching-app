@@ -503,12 +503,12 @@ final class AppModel {
     }
 
     /// Daily closes for history-based alerts, refreshed at most every 15 minutes per instrument.
-    func history(for inst: Instrument) async -> (bars: [Bar], includesToday: Bool)? {
+    func history(for inst: Instrument, priority: RequestPriority = .background) async -> (bars: [Bar], includesToday: Bool)? {
         if let c = dailyHistory[inst.id], Date.now.timeIntervalSince(c.at) < 900 { return (c.bars, c.includesToday) }
         guard let p = try? provider(inst.providerID) else { return nil }
         let range = DateInterval(start: .now.addingTimeInterval(-400 * 86_400), end: .now)
         // Alerts and triggers check in the background: they give way to what you open.
-        guard let bars = try? await RequestPriority.$current.withValue(.background, operation: {
+        guard let bars = try? await RequestPriority.$current.withValue(priority, operation: {
             try await cache.bars(provider: p, symbol: inst.symbol, interval: .d1, range: range)
         }), !bars.isEmpty else { return nil }
         let today = Calendar.utcGregorian.isDate(bars.last!.time, inSameDayAs: .now)

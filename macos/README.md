@@ -77,6 +77,8 @@ All screenshots use the built-in demo feed (synthetic prices).
   each with its price sheet.
 - Base currency with ECB rates; order costs per broker; Belgian capital gains tax; rebalancing;
   compare; saving-plan backtest; monthly plan; advisor.
+- Entry check on the order ticket: whether the markets that price the fund are open (and not in the first or last
+  15 minutes), the spread, fees as a share of the order, and the price against its 52-week range and 200-day average.
 - Trading: practice broker, order tickets for any bank in the list, Saxo Bank OpenAPI (SIM and live); orders are
   followed until filled and can be booked into the Portfolio.
 - EODHD: plan detection without spending calls, a request planner (priorities, de-duplication,

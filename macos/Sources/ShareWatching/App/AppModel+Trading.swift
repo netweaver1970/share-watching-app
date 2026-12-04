@@ -185,6 +185,22 @@ extension AppModel {
                                    tariff: tariff(for: c), info: data.costInfo(for: inst))
     }
 
+    /// What to look at before an order (hours, spread, fees, the price against its year).
+    func entryCheck(_ inst: Instrument, side: OrderSide, quantity: Double, price: Double?, broker c: BrokerConfiguration,
+                    bars: [Bar], now: Date = .now) -> EntryCheck {
+        var fees: Double?
+        if let p = price, quantity > 0 {
+            let cost = estimate(inst, side: side, quantity: quantity, price: p, broker: c)
+            let native = quantity * p
+            let amount = inst.currency.isEmpty ? native : (convert(native, from: inst.currency, to: "EUR") ?? native)
+            if amount > 0 { fees = (cost.total - cost.spread) / amount * 100 }
+        }
+        let q = quotes[inst.id]
+        // Where the price stands is about the market price, not your limit.
+        return EntryCheck.make(inst, price: q?.price ?? price, previousClose: q?.previousClose, bars: bars, now: now,
+                               spreadPercent: data.costInfo(for: inst).spreadPercent, feesPercent: fees)
+    }
+
     // MARK: what can be traded
 
     /// Units that can be sold through a broker: its practice holdings, or the Portfolio's, less

@@ -33,6 +33,7 @@ struct TradeView: View {
     @State private var placing = false
     @State private var error: String?
     @State private var selectedOrder: UUID?
+    @State private var entryBars: (id: String, bars: [Bar])?
 
     var config: BrokerConfiguration? { brokerID.flatMap(model.brokerConfig) }
     var broker: (any Broker)? { brokerID.flatMap { try? model.broker($0) } }
@@ -65,6 +66,12 @@ struct TradeView: View {
         .task(id: brokerID) { await loadAccounts() }
         .task(id: "\(brokerID ?? "")|\(instrument?.id ?? "")|\(isin)") { await lookUp() }
         .task(id: "\(brokerID ?? "")|\(instrument?.id ?? "")") { await fillISIN() }
+        // A year of daily prices for the entry check: shared with the alerts, kept 15 minutes.
+        .task(id: instrument?.id) {
+            guard let i = instrument else { return }
+            let h = await model.history(for: i, priority: .interactive)
+            if instrument?.id == i.id { entryBars = (i.id, h?.bars ?? []) }
+        }
         .onChange(of: instrument) {
             isin = instrument.flatMap { model.data.costInfo(for: $0).isin } ?? ""
             check = nil
@@ -222,6 +229,10 @@ struct TradeView: View {
                         Text("Estimate")
                         estimate(i, c)
                     }
+                    GridRow(alignment: .top) {
+                        Text("Entry check")
+                        entryCheck(i, c)
+                    }
                 }
             }
             .padding(6)
@@ -252,6 +263,32 @@ struct TradeView: View {
             }
             .padding(6)
         } label: { Label("New order", systemImage: "arrow.left.arrow.right") }
+    }
+
+    /// Hours, spread, fees and where the price stands; refreshed every minute for the hours.
+    func entryCheck(_ i: Instrument, _ c: BrokerConfiguration) -> some View {
+        TimelineView(.periodic(from: .now, by: 60)) { ctx in
+            let bars = entryBars?.id == i.id ? entryBars!.bars : []
+            let p = type == .limit && limit > 0 ? limit : price
+            let check = model.entryCheck(i, side: side, quantity: quantity, price: p, broker: c, bars: bars, now: ctx.date)
+            VStack(alignment: .leading, spacing: 4) {
+                ForEach(check.lines, id: \.self) { l in
+                    Label {
+                        VStack(alignment: .leading, spacing: 1) {
+                            Text(l.title)
+                            Text(l.detail).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                        }
+                    } icon: {
+                        Image(systemName: l.tone == .good ? "checkmark.circle" : l.tone == .caution ? "exclamationmark.triangle" : "info.circle")
+                            .foregroundStyle(l.tone == .good ? Color.green : l.tone == .caution ? .orange : .secondary)
+                    }
+                }
+                if entryBars?.id != i.id { Text("Loading the price history…").font(.caption).foregroundStyle(.secondary) }
+                Text("When and at what price you would trade, not whether the fund is good value. Holidays are not known. Not financial advice.")
+                    .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            }
+            .frame(maxWidth: 620, alignment: .leading)
+        }
     }
 
     @ViewBuilder func estimate(_ i: Instrument, _ c: BrokerConfiguration) -> some View {
