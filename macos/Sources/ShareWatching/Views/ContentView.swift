@@ -285,6 +285,11 @@ struct BudgetBadge: View {
         s += " \(b.reserve.formatted()) are kept for what you open: price refreshes and background checks stop before that."
         if b.heldBack > 0 { s += " \(b.heldBack) background request\(b.heldBack == 1 ? "" : "s") held back so far." }
         if b.exhausted { s += " The allowance is used up: only what you open is still tried." }
+        if !b.spent.isEmpty {
+            s += "\nSpent by this app today: " + b.spent.sorted { $0.value > $1.value }.map { "\($0.value) on \($0.key)" }.joined(separator: ", ") + "."
+            let other = b.used - b.spent.values.reduce(0, +)
+            if other > 0 { s += " The other \(other) were used before the app started or elsewhere with the same key." }
+        }
         return s
     }
 }

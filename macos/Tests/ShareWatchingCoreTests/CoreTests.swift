@@ -1352,6 +1352,20 @@ actor PlannerTransport {
         #expect(b.used == 21 && b.remaining == 79)
     }
 
+    @Test func callsAreTalliedByPurpose() async throws {
+        let t = PlannerTransport(), p = planner(t)
+        _ = try await p.fetch(url("user?x=1"))                                      // free: not in the list
+        _ = try await p.fetch(url("eod/A.US?x=1"))
+        _ = try await p.fetch(url("intraday/A.US?x=1"))
+        _ = try await RequestPriority.$current.withValue(.refresh) { try await p.fetch(url("real-time/A.US?s=B.US,C.US")) }
+        _ = try await RequestPriority.$current.withValue(.background) { try await p.fetch(url("real-time/D.US?x=1")) }
+        let b = await p.currentBudget()
+        #expect(b.spent == ["daily prices for charts and values": 1, "intraday prices for charts (5 each)": 5,
+                            "price refreshes every few minutes (1 per symbol each time)": 3,
+                            "alert and trigger checks (1 per symbol)": 1])
+        #expect(b.used == 15 + 10)
+    }
+
     @Test func identicalRequestsShareOneCall() async throws {
         let t = PlannerTransport(), p = planner(t)
         async let a = p.fetch(url("eod/A.US?x=1"))

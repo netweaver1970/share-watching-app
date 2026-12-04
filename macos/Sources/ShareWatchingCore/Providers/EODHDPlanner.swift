@@ -37,6 +37,9 @@ public struct APIBudget: Equatable, Sendable {
     public var exhausted = false
     public var synced: Date?
     public var subscription = ""
+    /// What this app spent its calls on today, by kind (calls made elsewhere with the same key,
+    /// or before the app started, are only in the total).
+    public var spent: [String: Int] = [:]
 
     public init() {}
     public var known: Bool { dailyLimit > 0 }
@@ -131,6 +134,27 @@ public actor EODHDPlanner {
         }
     }
 
+    /// What a request was for, in words, for the "spent on" list.
+    public static func purpose(_ url: URL, _ priority: RequestPriority) -> String {
+        var parts = url.path.split(separator: "/").map(String.init)
+        if let i = parts.firstIndex(of: "api") { parts.removeFirst(i + 1) }
+        switch parts.first ?? "" {
+        case "real-time":
+            switch priority {
+            case .interactive, .backfill: return "latest prices for what you opened (1 per symbol)"
+            case .background: return "alert and trigger checks (1 per symbol)"
+            default: return "price refreshes every few minutes (1 per symbol each time)"
+            }
+        case "eod": return "daily prices for charts and values"
+        case "intraday": return "intraday prices for charts (5 each)"
+        case "search": return "searches and ISIN lookups"
+        case "fundamentals": return "fund data (10 each)"
+        case "splits", "div": return "split checks"
+        case "exchange-rates", "eod-bulk-last-day": return "exchange rates and bulk prices"
+        default: return parts.first ?? "other"
+        }
+    }
+
     static func dayKey(_ d: Date) -> String {
         // EODHD resets the count at midnight GMT.
         var c = Calendar(identifier: .gregorian)
@@ -147,6 +171,7 @@ public actor EODHDPlanner {
         budget.usedSince = 0
         budget.exhausted = false
         budget.heldBack = 0
+        budget.spent = [:]
     }
 
     // MARK: fetching
@@ -186,14 +211,19 @@ public actor EODHDPlanner {
         switch status {
         case 200..<300:
             budget.usedSince += cost
+            if cost > 0, let u = req.url { budget.spent[Self.purpose(u, priority), default: 0] += cost }
             if cost == 0, req.url?.path.hasSuffix("/user") == true { applyUser(data) }
         case 402:
             budget.exhausted = true
         case 429:
             budget.usedSince += cost
+            if cost > 0, let u = req.url { budget.spent[Self.purpose(u, priority), default: 0] += cost }
             pausedUntil = now().addingTimeInterval(60)
         default:
-            if status >= 400 { budget.usedSince += cost }
+            if status >= 400 {
+                budget.usedSince += cost
+                if cost > 0, let u = req.url { budget.spent["refused requests", default: 0] += cost }
+            }
         }
         return (data, status)
     }
