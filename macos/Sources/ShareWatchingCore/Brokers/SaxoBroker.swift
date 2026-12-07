@@ -244,6 +244,11 @@ public actor SaxoBroker: BrowserSignIn {
         }
     }
 
+    /// A read-only request for the price source, as JSON bytes (they cross from this actor).
+    func readJSON(_ path: String, query: [String: String]) async throws -> Data {
+        try JSONSerialization.data(withJSONObject: try await call("GET", path, query: query))
+    }
+
     static func errorMessage(_ j: [String: Any]) -> String? {
         if let e = j["ErrorInfo"] as? [String: Any] {
             return (e["Message"] as? String) ?? (e["ErrorCode"] as? String) ?? "error"

@@ -81,6 +81,8 @@ All screenshots use the built-in demo feed (synthetic prices).
   15 minutes), the spread, fees as a share of the order, and the price against its 52-week range and 200-day average.
 - Trading: practice broker, order tickets for any bank in the list, Saxo Bank OpenAPI (SIM and live); orders are
   followed until filled and can be booked into the Portfolio.
+- Saxo Bank as a price source (read-only, through a Saxo connection): delayed prices with bid and ask and price
+  history, without a daily allowance; any instrument can take its prices from it while keeping its own data.
 - EODHD: plan detection without spending calls, a request planner (priorities, de-duplication,
   pacing, back-off, a reserve of the daily allowance), the calls left in the status bar and what they were spent on.
 - Local store: re-opening a chart only asks for bars newer than the stored ones; the Data Browser

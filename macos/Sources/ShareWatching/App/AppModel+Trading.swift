@@ -198,7 +198,7 @@ extension AppModel {
         let q = quotes[inst.id]
         // Where the price stands is about the market price, not your limit.
         return EntryCheck.make(inst, price: q?.price ?? price, previousClose: q?.previousClose, bars: bars, now: now,
-                               spreadPercent: data.costInfo(for: inst).spreadPercent, feesPercent: fees)
+                               spreadPercent: data.costInfo(for: inst).spreadPercent, feesPercent: fees, liveSpread: q?.spreadPercent)
     }
 
     // MARK: what can be traded

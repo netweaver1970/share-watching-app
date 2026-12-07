@@ -30,9 +30,9 @@ public struct EntryCheck: Hashable, Sendable {
     ///   - spreadPercent: the assumed full bid–ask spread from the instrument's cost settings.
     ///   - feesPercent: commission, tax and currency fee as a percent of the order (nil without a quantity).
     public static func make(_ inst: Instrument, price: Double?, previousClose: Double?, bars: [Bar], now: Date,
-                            spreadPercent: Double, feesPercent: Double?) -> EntryCheck {
+                            spreadPercent: Double, feesPercent: Double?, liveSpread: Double? = nil) -> EntryCheck {
         var lines = [timing(inst, now: now)]
-        lines.append(spread(spreadPercent))
+        lines.append(liveSpread.map(spreadNow) ?? spread(spreadPercent))
         if let f = feesPercent { lines.append(fees(f)) }
         let p = price ?? bars.last?.close
         if let p, p > 0 {
@@ -91,6 +91,13 @@ public struct EntryCheck: Hashable, Sendable {
         let tone: Tone = pct <= 0.15 ? .good : pct <= 0.5 ? .neutral : .caution
         return Line(tone, "Spread about \(plain(pct))% (assumed)",
                     "From the instrument's cost settings; half of it is paid on each order. The data feed has no live bid and ask: check them on the broker's order screen. Large ETFs are usually under 0.1%.")
+    }
+
+    /// The spread from the latest bid and ask (a source that gives them, such as Saxo).
+    static func spreadNow(_ pct: Double) -> Line {
+        let tone: Tone = pct <= 0.15 ? .good : pct <= 0.5 ? .neutral : .caution
+        return Line(tone, "Spread \(plain(pct))% now",
+                    "From the latest bid and ask (they may be delayed); half of it is paid on each order. Large ETFs are usually under 0.1%.")
     }
 
     static func fees(_ pct: Double) -> Line {

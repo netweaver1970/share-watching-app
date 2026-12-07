@@ -72,3 +72,14 @@ import Testing
         #expect(EntryCheck.range(b.last!.high, bars: b, now: now, currency: "EUR")?.title == "At its 52-week high")
     }
 }
+
+@Suite struct LiveSpreadTests {
+    @Test func spreadFromBidAndAsk() {
+        let q = Quote(symbol: "1:Etf", price: 100, bid: 99.95, ask: 100.05)
+        #expect(abs(q.spreadPercent! - 0.1) < 1e-9)
+        #expect(Quote(symbol: "x", price: 1).spreadPercent == nil)
+        let inst = Instrument(symbol: "X", name: "Europe", providerID: "p")
+        let c = EntryCheck.make(inst, price: 100, previousClose: nil, bars: [], now: .now, spreadPercent: 0.5, feesPercent: nil, liveSpread: 0.1)
+        #expect(c.lines.contains { $0.title == "Spread " + EntryCheck.plain(0.1) + "% now" && $0.tone == .good })
+    }
+}

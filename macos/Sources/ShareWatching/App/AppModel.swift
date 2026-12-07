@@ -127,6 +127,14 @@ final class AppModel {
     func provider(_ configID: String) throws -> any MarketDataProvider {
         if let p = providers[configID] { return p }
         guard let c = config(configID) else { throw ProviderError.notConfigured("provider \(configID) was removed") }
+        if c.kind == ProviderRegistry.saxoPrices {
+            guard let b = saxoPriceConnection(c).flatMap({ try? broker($0.id) }) as? SaxoBroker else {
+                throw ProviderError.notConfigured("a Saxo connection: add one under Settings → Brokers and sign in")
+            }
+            let p = SaxoPriceProvider(id: c.id, name: c.name, broker: b)
+            providers[configID] = p
+            return p
+        }
         var cfg = c
         // The provider's capabilities follow what the plan was found to allow.
         if let f = data.planFeatures[configID] { cfg.values.merge(f.providerValues) { _, new in new } }
@@ -276,16 +284,41 @@ final class AppModel {
     // MARK: data
 
     func bars(for inst: Instrument, interval: BarInterval) async throws -> [Bar] {
-        let p = try provider(inst.providerID)
+        let src = priceSource(inst)
+        let p = try provider(src.providerID)
         let range = DateInterval(start: .now.addingTimeInterval(-interval.defaultLookback), end: .now)
         do {
-            let b = try await cache.bars(provider: p, symbol: inst.symbol, interval: interval, range: range)
-            if interval.isIntraday, !b.isEmpty { learnPlan(inst.providerID) { EODHDPlan.intradayServed(to: &$0) } }
+            let b = try await cache.bars(provider: p, symbol: src.symbol, interval: interval, range: range)
+            if interval.isIntraday, !b.isEmpty { learnPlan(src.providerID) { EODHDPlan.intradayServed(to: &$0) } }
             return b
         } catch ProviderError.notInPlan(let what) where what.contains("intraday") {
-            learnPlan(inst.providerID) { EODHDPlan.intradayRefused(symbol: inst.symbol, to: &$0) }
+            learnPlan(src.providerID) { EODHDPlan.intradayRefused(symbol: src.symbol, to: &$0) }
             throw ProviderError.notInPlan(what)
         }
+    }
+
+    /// Takes an instrument's prices from another source (nil: back to its own provider).
+    func setPriceRoute(_ inst: Instrument, _ route: PriceRoute?) {
+        guard data.priceRoutes[inst.id] != route else { return }
+        data.priceRoutes[inst.id] = route
+        dailyHistory[inst.id] = nil
+        // Saxo has no daily allowance; going back waits for the next timed refresh (no calls spent).
+        if let r = route { Task { await refreshQuotes(force: true, only: r.providerID) } }
+    }
+
+    /// Where an instrument's prices come from: its price route when that source is set up, else
+    /// its own data provider.
+    func priceSource(_ inst: Instrument) -> (providerID: String, symbol: String) {
+        if let r = data.priceRoutes[inst.id], config(r.providerID) != nil { return (r.providerID, r.symbol) }
+        return (inst.providerID, inst.symbol)
+    }
+
+    /// The Saxo connection a Saxo price source reads through: the chosen one, else the first
+    /// SIM connection (it can't trade real money), else the first.
+    func saxoPriceConnection(_ c: ProviderConfiguration) -> BrokerConfiguration? {
+        let saxo = data.brokers.filter { $0.kind == BrokerRegistry.saxo }
+        if let id = c.values["connection"], let b = saxo.first(where: { $0.id == id }) { return b }
+        return saxo.first { $0.values["environment"] != "live" } ?? saxo.first
     }
 
     /// Daily bars over the longest history the provider gives (for context, comparison, backtests).
@@ -385,7 +418,7 @@ final class AppModel {
     }
 
     func supportedIntervals(for inst: Instrument) -> [BarInterval] {
-        guard let p = try? provider(inst.providerID) else { return [] }
+        guard let p = try? provider(priceSource(inst).providerID) else { return [] }
         let native = p.capabilities.intervals
         return BarInterval.allCases.filter { native.contains($0) || BarAggregator.bestSource(for: $0, available: native) != nil }
     }
@@ -421,10 +454,12 @@ final class AppModel {
         for i in allItems.map(\.instrument) + data.transactions.map(\.instrument) + data.alerts.filter { $0.enabled && config($0.instrument.providerID) != nil }.map(\.instrument)
                  + data.brokerOrders.filter { $0.status.isOpen && config($0.request.instrument.providerID) != nil }.map(\.request.instrument)
             where !i.isCash && byID[i.id] == nil { byID[i.id] = i }
-        var symbols = Set(byID.values.filter { only == nil || $0.providerID == only })
+        // Each instrument is asked at its price source (its route, else its own provider).
+        let source = Dictionary(uniqueKeysWithValues: byID.values.map { ($0.id, priceSource($0)) })
+        var symbols = Set(byID.values.filter { only == nil || source[$0.id]!.providerID == only })
         // Streamed symbols come in live; they are polled once for the previous close only.
         symbols = symbols.filter { !(isStreamed($0) && quotes[$0.id] != nil) }
-        let byProvider = Dictionary(grouping: symbols, by: \.providerID)
+        let byProvider = Dictionary(grouping: symbols, by: { source[$0.id]!.providerID })
         let now = Date.now
         let values = holdingValues()
         var anyAnswer = false
@@ -462,9 +497,10 @@ final class AppModel {
                 lastPoll[pid] = now
                 // ⌘R is something you asked for; the timed polls give way to it.
                 let priority: RequestPriority = force ? .interactive : .refresh
+                let asked = insts.map { source[$0.id]!.symbol }
                 group.addTask {
                     (pid, insts, await Result(asyncCatching: {
-                        try await RequestPriority.$current.withValue(priority) { try await p.quotes(for: insts.map(\.symbol)) }
+                        try await RequestPriority.$current.withValue(priority) { try await p.quotes(for: asked) }
                     }))
                 }
             }
@@ -476,7 +512,7 @@ final class AppModel {
                     if insts.count == all { quoteErrors[pid] = nil }   // a trimmed refresh keeps its note
                     for q in qs {
                         // Providers may echo the symbol differently (e.g. EODHD drops nothing, others upper-case).
-                        if let inst = insts.first(where: { $0.symbol.caseInsensitiveCompare(q.symbol) == .orderedSame })
+                        if let inst = insts.first(where: { source[$0.id]!.symbol.caseInsensitiveCompare(q.symbol) == .orderedSame })
                             ?? (insts.count == 1 ? insts.first : nil) {
                             quotes[inst.id] = q
                         }
@@ -529,11 +565,12 @@ final class AppModel {
     /// Daily closes for history-based alerts, refreshed at most every 15 minutes per instrument.
     func history(for inst: Instrument, priority: RequestPriority = .background) async -> (bars: [Bar], includesToday: Bool)? {
         if let c = dailyHistory[inst.id], Date.now.timeIntervalSince(c.at) < 900 { return (c.bars, c.includesToday) }
-        guard let p = try? provider(inst.providerID) else { return nil }
+        let src = priceSource(inst)
+        guard let p = try? provider(src.providerID) else { return nil }
         let range = DateInterval(start: .now.addingTimeInterval(-400 * 86_400), end: .now)
         // Alerts and triggers check in the background: they give way to what you open.
         guard let bars = try? await RequestPriority.$current.withValue(priority, operation: {
-            try await cache.bars(provider: p, symbol: inst.symbol, interval: .d1, range: range)
+            try await cache.bars(provider: p, symbol: src.symbol, interval: .d1, range: range)
         }), !bars.isEmpty else { return nil }
         let today = Calendar.utcGregorian.isDate(bars.last!.time, inSameDayAs: .now)
         dailyHistory[inst.id] = (.now, bars, today)
@@ -935,7 +972,7 @@ extension AppModel {
 
     /// Instruments whose quotes come from a live stream.
     func isStreamed(_ inst: Instrument) -> Bool {
-        planFeatures(inst.providerID)?.realtime == .yes && streams[inst.providerID] != nil
+        data.priceRoutes[inst.id] == nil && planFeatures(inst.providerID)?.realtime == .yes && streams[inst.providerID] != nil
             && !streamFallback.contains(inst.id) && EODHDPlan.stream(for: inst.symbol) != nil
     }
 
@@ -946,7 +983,7 @@ extension AppModel {
             return
         }
         var codes: [EODHDPlan.Stream: Set<String>] = [:]
-        for i in knownInstruments where i.providerID == pid && !streamFallback.contains(i.id) {
+        for i in knownInstruments where i.providerID == pid && !streamFallback.contains(i.id) && data.priceRoutes[i.id] == nil {
             if let m = EODHDPlan.stream(for: i.symbol) { codes[m.stream, default: []].insert(m.code) }
         }
         if streams[pid] == nil {
@@ -960,7 +997,7 @@ extension AppModel {
     }
 
     func streamTick(_ pid: String, _ s: EODHDPlan.Stream, _ code: String, _ price: Double, _ t: Date) {
-        for i in knownInstruments where i.providerID == pid {
+        for i in knownInstruments where i.providerID == pid && data.priceRoutes[i.id] == nil {
             guard let m = EODHDPlan.stream(for: i.symbol), m.stream == s, m.code.caseInsensitiveCompare(code) == .orderedSame else { continue }
             quotes[i.id] = Quote(symbol: i.symbol, price: price, previousClose: quotes[i.id]?.previousClose, time: t, delayed: false)
             streamLastTick[i.id] = .now

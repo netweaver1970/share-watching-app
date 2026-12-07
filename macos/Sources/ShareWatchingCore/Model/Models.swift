@@ -94,13 +94,25 @@ public struct Quote: Codable, Hashable, Sendable {
     public var previousClose: Double?
     public var time: Date
     public var delayed: Bool
+    /// The best bid and ask, when the source gives them.
+    public var bid: Double?
+    public var ask: Double?
 
-    public init(symbol: String, price: Double, previousClose: Double? = nil, time: Date = .now, delayed: Bool = false) {
+    public init(symbol: String, price: Double, previousClose: Double? = nil, time: Date = .now, delayed: Bool = false,
+                bid: Double? = nil, ask: Double? = nil) {
         self.symbol = symbol
         self.price = price
         self.previousClose = previousClose
         self.time = time
         self.delayed = delayed
+        self.bid = bid
+        self.ask = ask
+    }
+
+    /// The full bid–ask spread in percent of the middle, when both are known.
+    public var spreadPercent: Double? {
+        guard let b = bid, let a = ask, b > 0, a >= b else { return nil }
+        return (a - b) / ((a + b) / 2) * 100
     }
 
     public var change: Double? { previousClose.map { price - $0 } }
@@ -116,4 +128,17 @@ public enum ChartStyle: String, Codable, CaseIterable, Identifiable, Sendable {
     public var id: String { rawValue }
     /// Renko and Kagi draw price moves, not time: one brick or line per move, however long it took.
     public var timeless: Bool { self == .renko || self == .kagi }
+}
+
+/// Where an instrument's prices come from when it is not its own data provider: that source's
+/// id and its symbol there, with a label to show ("VWCE:xetr · Vanguard FTSE All-World").
+public struct PriceRoute: Codable, Hashable, Sendable {
+    public var providerID: String
+    public var symbol: String
+    public var label: String
+    public init(providerID: String, symbol: String, label: String = "") {
+        self.providerID = providerID
+        self.symbol = symbol
+        self.label = label
+    }
 }

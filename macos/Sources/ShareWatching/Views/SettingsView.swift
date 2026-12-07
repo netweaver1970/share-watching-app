@@ -232,6 +232,7 @@ struct ProviderEditor: View {
             }
 
             if config.kind == ProviderRegistry.eodhd { APICallsSection(config: $config) }
+            if config.kind == ProviderRegistry.saxoPrices { SaxoPricesSection(config: $config) }
 
             if config.http != nil { CustomHTTPEditor(profile: Binding($config.http)!, extraFields: $config.extraFields) }
             if config.command != nil { CommandEditor(profile: Binding($config.command)!) }
@@ -661,4 +662,125 @@ struct APICallsSection: View {
     a.informativeText = error.localizedDescription
     a.alertStyle = .warning
     a.runModal()
+}
+
+/// The Saxo price source: which Saxo connection it reads through, and which instruments take
+/// their prices from it.
+struct SaxoPricesSection: View {
+    @Environment(AppModel.self) private var model
+    @Binding var config: ProviderConfiguration
+    @State private var signedIn: Bool?
+    @State private var candidates: [String: [PriceRoute]] = [:]
+    @State private var finding: Set<String> = []
+    @State private var note: String?
+
+    var connections: [BrokerConfiguration] { model.data.brokers.filter { $0.kind == BrokerRegistry.saxo } }
+    var instruments: [Instrument] { model.knownInstruments.filter { $0.providerID != config.id } }
+
+    var body: some View {
+        Section("Saxo connection") {
+            if connections.isEmpty {
+                Text("Add a Saxo connection under Brokers and sign in: the prices come through it. A SIM (test) connection linked to your live account on developer.saxo gets delayed prices for everything the live account can trade, and can't trade real money.")
+                    .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            } else {
+                Picker("Connection", selection: Binding(get: { config.values["connection"] ?? "" },
+                                                       set: { config.values["connection"] = $0.isEmpty ? nil : $0 })) {
+                    Text("Automatic (a SIM connection first)").tag("")
+                    ForEach(connections) { Text($0.name).tag($0.id) }
+                }
+                if let c = model.saxoPriceConnection(config) {
+                    Label(signedIn == nil ? "Checking \(c.name)…" : signedIn! ? "Signed in to \(c.name)" : "Not signed in to \(c.name): sign in under Brokers",
+                          systemImage: signedIn == true ? "checkmark.seal.fill" : "person.crop.circle.badge.questionmark")
+                        .font(.caption).foregroundStyle(signedIn == true ? .green : .secondary)
+                }
+                Text("Read-only: this source only asks for instruments, prices and price history. Saxo has no daily allowance, only a limit per minute.")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
+        }
+        .task(id: model.saxoPriceConnection(config)?.id) { await checkSignIn() }
+
+        Section("Prices from Saxo") {
+            HStack {
+                Text("Instruments you hold or watch keep their own data; only their prices come from Saxo.")
+                    .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                Spacer()
+                Button(finding.isEmpty ? "Find All at Saxo" : "Finding…") { Task { await findAll() } }
+                    .disabled(!finding.isEmpty || signedIn != true)
+            }
+            if let note { Text(note).font(.caption).foregroundStyle(.secondary) }
+            ForEach(instruments, id: \.id) { inst in row(inst) }
+        }
+    }
+
+    @ViewBuilder func row(_ inst: Instrument) -> some View {
+        let route = model.data.priceRoutes[inst.id].flatMap { $0.providerID == config.id ? $0 : nil }
+        HStack(alignment: .firstTextBaseline) {
+            VStack(alignment: .leading) {
+                Text(inst.symbol).bold()
+                if !inst.name.isEmpty { Text(inst.name).font(.caption).foregroundStyle(.secondary).lineLimit(1) }
+            }
+            .frame(width: 220, alignment: .leading)
+            if let route {
+                Label(route.label, systemImage: "checkmark.circle").font(.caption).foregroundStyle(.green).lineLimit(1)
+            } else if let other = model.data.priceRoutes[inst.id] {
+                Text("prices from \(model.config(other.providerID)?.name ?? "another source")").font(.caption).foregroundStyle(.secondary)
+            } else {
+                Text("prices from \(model.config(inst.providerID)?.name ?? inst.providerID)").font(.caption).foregroundStyle(.secondary)
+            }
+            Spacer()
+            if finding.contains(inst.id) { ProgressView().controlSize(.small) }
+            let options = candidates[inst.id] ?? []
+            if !options.isEmpty {
+                Menu(route == nil ? "Choose…" : "Change") {
+                    ForEach(options, id: \.symbol) { r in Button(r.label) { model.setPriceRoute(inst, r) } }
+                }
+                .fixedSize()
+            } else if route == nil {
+                Button("Find") { Task { await find(inst, apply: false) } }.disabled(signedIn != true || finding.contains(inst.id))
+            }
+            if route != nil { Button("Stop") { model.setPriceRoute(inst, nil) } }
+        }
+    }
+
+    func checkSignIn() async {
+        signedIn = nil
+        guard let c = model.saxoPriceConnection(config), let b = try? model.broker(c.id) as? (any BrowserSignIn) else { signedIn = false; return }
+        signedIn = await b.isSignedIn()
+    }
+
+    /// Saxo's listings of an instrument (by its ISIN when known); the best first. `apply` takes the
+    /// best when its code is the same.
+    @discardableResult
+    func find(_ inst: Instrument, apply: Bool) async -> Bool {
+        guard let p = try? model.provider(config.id) as? SaxoPriceProvider else { note = "Sign in to the Saxo connection first."; return false }
+        finding.insert(inst.id)
+        defer { finding.remove(inst.id) }
+        let isin = model.data.costInfo(for: inst).isin ?? ISIN.find(in: inst.name)
+        do {
+            let found = try await p.matches(for: inst, isin: isin)
+            let routes = found.map { c, k in
+                PriceRoute(providerID: config.id, symbol: k.symbol,
+                           label: [c.symbol, c.exchange, c.currency, c.name].filter { !$0.isEmpty }.joined(separator: " · "))
+            }
+            candidates[inst.id] = routes
+            let code = (inst.symbol.split(separator: ".").first.map(String.init) ?? inst.symbol).lowercased()
+            if apply, let best = found.first, isin != nil || best.0.symbol.split(separator: ":").first.map({ $0.lowercased() == code }) == true {
+                model.setPriceRoute(inst, routes[0])
+                return true
+            }
+            if routes.isEmpty { note = "\(inst.symbol): not found at Saxo." }
+        } catch {
+            note = "\(inst.symbol): \(error.localizedDescription)"
+        }
+        return false
+    }
+
+    func findAll() async {
+        note = nil
+        var set = 0, open = 0
+        for inst in instruments where model.data.priceRoutes[inst.id] == nil {
+            if await find(inst, apply: true) { set += 1 } else if !(candidates[inst.id] ?? []).isEmpty { open += 1 }
+        }
+        note = "\(set) now take their prices from Saxo." + (open > 0 ? " \(open) to choose yourself (Choose…)." : "")
+    }
 }

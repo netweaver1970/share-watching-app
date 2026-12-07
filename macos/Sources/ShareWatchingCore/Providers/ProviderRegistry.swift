@@ -57,7 +57,7 @@ public final class ProviderRegistry: @unchecked Sendable {
     private var kinds: [String: ProviderKind] = [:]
     private var order: [String] = []
 
-    public static let demo = "demo", eodhd = "eodhd", customHTTP = "custom-http", command = "command"
+    public static let demo = "demo", eodhd = "eodhd", customHTTP = "custom-http", command = "command", saxoPrices = "saxo-prices"
 
     init() {
         register(ProviderKind(id: Self.demo, name: "Demo (synthetic)", summary: "Offline synthetic prices, no key.",
@@ -67,6 +67,7 @@ public final class ProviderRegistry: @unchecked Sendable {
             fields: [ProviderField(key: "apiKey", label: "API key", placeholder: "from eodhd.com/cp/settings", secret: true),
                      ProviderField(key: "baseURL", label: "Base URL", placeholder: "https://eodhd.com/api/", optional: true)]
         ) { c, s in try EODHDProvider(id: c.id, settings: s) })
+        register(SaxoPriceProvider.kind)
         register(ProviderKind(
             id: Self.customHTTP, name: "Custom HTTP / JSON",
             summary: "Any REST API that returns JSON: describe its URLs and fields.",
