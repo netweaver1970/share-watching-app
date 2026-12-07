@@ -31,7 +31,8 @@ struct Computed {
 
     init() {}
 
-    init(raw: [Bar], settings s: ChartSettings) {
+    /// - external: the bars of the market indexes on the chart, by key.
+    init(raw: [Bar], settings s: ChartSettings, external: [String: [Bar]] = [:]) {
         switch s.style {
         case .heikinAshi:
             bars = BarAggregator.heikinAshi(raw); base = raw
@@ -44,7 +45,7 @@ struct Computed {
         default:
             bars = raw; base = raw
         }
-        let all = s.specs.map { IndicatorEngine.compute($0, bars: base, intraday: s.interval.isIntraday && !s.style.timeless) }
+        let all = s.specs.map { IndicatorEngine.compute($0, bars: base, intraday: s.interval.isIntraday && !s.style.timeless, external: external) }
         allOutputs = Dictionary(uniqueKeysWithValues: all.map { ($0.id, $0) })
         outputs = all.filter(\.spec.visible)
         triggers = s.triggerRules.filter(\.enabled).map { TriggerEngine.evaluate($0, bars: base, outputs: allOutputs) }
@@ -100,6 +101,9 @@ struct ChartScreen: View {
 
     @State private var raw: [Bar] = []
     @State private var computed = Computed()
+    /// The market indexes on the chart: their bars, and why one has none.
+    @State private var indexBars: [String: [Bar]] = [:]
+    @State private var indexNotes: [String: String] = [:]
     /// The general setup and this symbol's own setup as they were before the latest change:
     /// what an undo puts back (both, so turning Own Setup off and undoing restores it exactly).
     @State private var undoBase: UndoBase?
@@ -205,8 +209,9 @@ struct ChartScreen: View {
         }
         .toolbar { toolbar }
         .task(id: LoadKey(instrument: instrument.id, interval: settings.interval)) { await load() }
+        .task(id: IndexKey(instrument: instrument.id, interval: settings.interval, keys: indexKeys)) { await loadIndexes() }
         .onChange(of: settings) { old, new in
-            computed = Computed(raw: raw, settings: new)
+            computed = Computed(raw: raw, settings: new, external: indexBars)
             registerUndo(old, new)
             undoBase = UndoBase(model.data, instrument.id)
             // Renko and Kagi have far fewer bars than time charts: show the latest ones again.
@@ -234,6 +239,43 @@ struct ChartScreen: View {
     }
 
     struct LoadKey: Equatable { var instrument: String; var interval: BarInterval }
+    struct IndexKey: Equatable { var instrument: String; var interval: BarInterval; var keys: [String] }
+
+    var indexKeys: [String] { Array(Set(settings.specs.filter { $0.kind == .marketIndex }.compactMap(\.index))).sorted() }
+
+    /// Loads the bars of the market indexes on the chart (again when one is added, or the
+    /// instrument or interval changes; the bar cache keeps what was loaded before).
+    func loadIndexes() async {
+        var bars: [String: [Bar]] = [:], notes: [String: String] = [:]
+        for k in indexKeys {
+            do {
+                let r = try await model.indexBars(k, interval: settings.interval, for: instrument)
+                bars[k] = r.bars
+            } catch is CancellationError {
+                return
+            } catch {
+                notes[k] = error.localizedDescription
+            }
+        }
+        indexBars = bars
+        indexNotes = notes
+        computed = Computed(raw: raw, settings: settings, external: bars)
+    }
+
+    /// The overlays as drawn: a market index starts at the price of the first bar on screen.
+    var shownOverlays: [IndicatorOutput] {
+        let closes = computed.bars.map(\.close)
+        return computed.overlays.map { o in
+            guard o.spec.kind == .marketIndex else { return o }
+            var c = o
+            c.lines = o.lines.map { l in
+                var r = l
+                r.values = IndexAlign.rebased(l.values, closes: closes, from: domainRange.lowerBound)
+                return r
+            }
+            return c
+        }
+    }
 
     func load() async {
         loading = true
@@ -242,7 +284,7 @@ struct ChartScreen: View {
         do {
             let b = try await model.bars(for: instrument, interval: settings.interval)
             raw = b
-            computed = Computed(raw: b, settings: settings)
+            computed = Computed(raw: b, settings: settings, external: indexBars)
             scrollX = max(0, b.count - visible)
             model.recordTriggers(computed.triggers, bars: computed.base, settings: settings, instrument: instrument)
         } catch is CancellationError {
@@ -477,10 +519,11 @@ struct ChartScreen: View {
     var priceDomain: ClosedRange<Double> {
         let r = domainRange
         var lo = Double.infinity, hi = -Double.infinity
+        let overlays = shownOverlays
         for i in r {
             let b = computed.bars[i]
             lo = min(lo, b.low); hi = max(hi, b.high)
-            for o in computed.overlays {
+            for o in overlays {
                 for l in o.lines where l.values.indices.contains(i) {
                     if let v = l.values[i] { lo = min(lo, v); hi = max(hi, v) }
                 }
@@ -501,7 +544,7 @@ struct ChartScreen: View {
             ForEach(computed.triggers.filter(\.rule.background), id: \.rule.id) { t in triggerBands(t) }
             ForEach(computed.fills.filter { $0.pane == nil }) { f in fillMarks(f) }
             ForEach(computed.overlays.filter { $0.spec.kind == .volumeProfile }) { o in volumeProfile(o.spec) }
-            ForEach(computed.overlays) { o in indicatorLines(o) }
+            ForEach(shownOverlays) { o in indicatorLines(o) }
             ForEach(computed.triggers, id: \.rule.id) { t in triggerMarkers(t) }
             ForEach(DrawingLayers.rendered(drawings, layers: drawingLayers).map(\.drawing)) { d in drawingMarks(d, preview: false) }
             if let p = previewDrawing { drawingMarks(p, preview: true) }
@@ -726,12 +769,34 @@ struct ChartScreen: View {
             ForEach(outs) { o in
                 HStack(spacing: 6) {
                     Text(o.spec.label).foregroundStyle(Color(hex: o.spec.color))
-                    Text(o.lines.filter { $0.style != .faint }.map(value).joined(separator: "  ")).foregroundStyle(.secondary)
+                    if o.spec.kind == .marketIndex {
+                        Text(indexLegend(o)).foregroundStyle(.secondary)
+                    } else {
+                        Text(o.lines.filter { $0.style != .faint }.map(value).joined(separator: "  ")).foregroundStyle(.secondary)
+                    }
                 }
             }
         }
         .font(.caption.monospacedDigit()).padding(4)
         .allowsHitTesting(false)
+    }
+
+    /// A market index in the legend: its level, and its change and the instrument's over what is
+    /// on screen; or why it has no prices.
+    func indexLegend(_ o: IndicatorOutput) -> String {
+        let levels = o.lines.first?.values ?? []
+        let r = domainRange
+        guard let ch = IndexAlign.change(levels, in: r) else {
+            guard let key = o.spec.index else { return "" }
+            if let e = indexNotes[key] { return "no prices: " + e }
+            return indexBars[key] == nil ? "loading…" : "no prices for the bars on screen"
+        }
+        let i = hover ?? r.upperBound - 1
+        let level = (levels.indices.contains(i) ? levels[i] : nil) ?? r.reversed().lazy.compactMap { levels.indices.contains($0) ? levels[$0] : nil }.first
+        let own = IndexAlign.change(computed.bars.map { Optional($0.close) }, in: r)
+        func pct(_ v: Double) -> String { (v >= 0 ? "+" : "") + v.formatted(.number.precision(.fractionLength(1))) + "%" }
+        return [level.map { $0.formatted(.number.precision(.fractionLength(0...2))) }, pct(ch) + " on screen",
+                own.map { "\(instrument.symbol) " + pct($0) }].compactMap { $0 }.joined(separator: "  ")
     }
 
     func indicatorPane(_ o: IndicatorOutput) -> some View {

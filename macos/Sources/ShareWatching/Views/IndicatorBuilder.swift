@@ -109,6 +109,11 @@ struct IndicatorBuilder: View {
             s.color = palette[same.count % palette.count]
             if k == .movingAverage { s.length = same.contains { $0.length == 200 } ? 20 : 200 }
         }
+        if k == .marketIndex {
+            // The S&P 500 first, then the broad European and the Nasdaq indexes not yet on the chart.
+            let used = Set(same.compactMap(\.index))
+            s.index = ["sp500", "stoxx600", "nasdaq100", "stoxx50", "dax", "cac40"].first { !used.contains($0) } ?? "sp500"
+        }
         chart.specs.append(s)
         selection = s.id
     }
@@ -138,6 +143,36 @@ struct IndicatorBuilder: View {
     }
 }
 
+/// The index of a market-index indicator: one from the list, or a symbol you type.
+private struct IndexRows: View {
+    @Binding var spec: IndicatorSpec
+    @State private var typed = ""
+
+    var isCustom: Bool { spec.index?.hasPrefix(MarketIndex.custom) == true }
+
+    var body: some View {
+        Picker("Index", selection: Binding(get: { isCustom ? "other" : (spec.index ?? "sp500") },
+                                           set: { v in
+                                               if v == "other" {
+                                                   spec.index = MarketIndex.custom + (typed.isEmpty ? "GSPC.INDX" : typed)
+                                               } else { spec.index = v }
+                                           })) {
+            ForEach(MarketIndex.regions, id: \.self) { r in
+                Section(r) { ForEach(MarketIndex.all.filter { $0.region == r }) { Text($0.name).tag($0.id) } }
+            }
+            Divider()
+            Text("Other symbol…").tag("other")
+        }
+        if isCustom {
+            TextField("Symbol", text: $typed, prompt: Text("EODHD symbol, e.g. GSPC.INDX"))
+                .onSubmit { if !typed.isEmpty { spec.index = MarketIndex.custom + typed.uppercased() } }
+                .onAppear { typed = String(spec.index?.dropFirst(MarketIndex.custom.count) ?? "") }
+        }
+        Text("Prices come from Saxo when the chart's prices do (no daily limit), else from EODHD: one call a day for daily bars; EODHD intraday needs a plan that includes it.")
+            .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+    }
+}
+
 struct SpecEditor: View {
     @Environment(AppModel.self) private var model
     @Binding var spec: IndicatorSpec
@@ -149,11 +184,14 @@ struct SpecEditor: View {
     /// The plan has no intraday prices: per-day indicators (session opens, daily VWAP) are locked.
     var noIntraday: Bool { instrument.map { model.intradayLockNote($0) != nil } ?? false }
 
+    var indexRows: some View { IndexRows(spec: $spec) }
+
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
             Picker("Type", selection: Binding(get: { spec.kind }, set: { k in
                 guard k != spec.kind else { return }
                 spec = IndicatorSpec(id: spec.id, kind: k, visible: spec.visible, source: spec.source)
+                if k == .marketIndex { spec.index = "sp500" }
                 levelsText = Self.text(spec.levels)
             })) {
                 ForEach(IndicatorKind.allCases) { Text($0.rawValue).tag($0) }
@@ -186,6 +224,7 @@ struct SpecEditor: View {
                         .font(.caption).foregroundStyle(.secondary)
                 }
             }
+            if spec.kind == .marketIndex { indexRows }
             if spec.kind == .vwap {
                 HStack {
                     Text("Bands (σ)")
@@ -244,7 +283,7 @@ struct SpecEditor: View {
                 }
                 Text("Dashed reference lines in the pane.").font(.caption).foregroundStyle(.secondary)
             }
-            if let instrument, !spec.lineNames.isEmpty {
+            if let instrument, !spec.lineNames.isEmpty, spec.kind != .marketIndex {
                 Divider()
                 Button {
                     model.editingAlert = AlertRule(instrument: instrument, condition: .indicator(IndicatorAlert.suggested(for: spec)))

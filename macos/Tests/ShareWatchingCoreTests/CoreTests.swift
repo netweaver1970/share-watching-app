@@ -652,7 +652,9 @@ final class FakeHTTP: @unchecked Sendable {
     @Test func everyKindComputesAlignedLines() {
         let b = bars((0..<300).map { 100 + 10 * sin(Double($0) / 9) })
         for k in IndicatorKind.allCases {
-            let out = IndicatorEngine.compute(IndicatorSpec(kind: k), bars: b)
+            var spec = IndicatorSpec(kind: k)
+            if k == .marketIndex { spec.index = "sp500" }   // its own bars come from outside
+            let out = IndicatorEngine.compute(spec, bars: b, external: ["sp500": b])
             #expect(out.lines.count == out.spec.lineNames.count, "\(k)")
             for l in out.lines {
                 #expect(l.values.count == b.count, "\(k) \(l.name)")

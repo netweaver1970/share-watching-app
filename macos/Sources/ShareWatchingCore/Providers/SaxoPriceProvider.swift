@@ -66,6 +66,20 @@ public actor SaxoPriceProvider: MarketDataProvider {
         return found.map(\.0)
     }
 
+    /// A stock exchange index at Saxo, by name: its symbol ("uic:StockIndex"), nil when not found.
+    public func findIndex(_ name: String) async throws -> String? {
+        let rows = try await Self.rows(call("/ref/v1/instruments", ["Keywords": name, "AssetTypes": "StockIndex"]))
+        return Self.bestIndex(Self.instruments(rows, providerID: id), name: name)?.symbol
+    }
+
+    /// The answer whose description names the index best: the same name, then one that starts or
+    /// contains it, else the first.
+    static func bestIndex(_ found: [(Instrument, SaxoKey)], name: String) -> SaxoKey? {
+        let n = name.lowercased()
+        let byName = found.map { ($0.0.name.lowercased(), $0.1) }
+        return (byName.first { $0.0 == n } ?? byName.first { $0.0.hasPrefix(n) } ?? byName.first { $0.0.contains(n) } ?? byName.first)?.1
+    }
+
     /// Search answers as instruments with their Saxo key (the symbol is Saxo's, e.g. "VWCE:xetr").
     static func instruments(_ rows: [[String: Any]], providerID: String) -> [(Instrument, SaxoKey)] {
         rows.compactMap { r in

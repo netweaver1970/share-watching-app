@@ -88,10 +88,11 @@ public enum IndicatorKind: String, Codable, CaseIterable, Identifiable, Sendable
     case volumeProfile = "Volume profile"
     case rsiDivergence = "RSI divergence"
     case fill = "Fill between two lines"
+    case marketIndex = "Market index (S&P 500, CAC 40, …)"
     public var id: String { rawValue }
 
     /// Drawn on the price chart (same scale as the price) rather than in a pane of its own.
-    public var overlay: Bool { [.movingAverage, .bollinger, .donchian, .vwap, .periodOpen, .volumeProfile, .fill].contains(self) }
+    public var overlay: Bool { [.movingAverage, .bollinger, .donchian, .vwap, .periodOpen, .volumeProfile, .fill, .marketIndex].contains(self) }
 
     public var about: String {
         switch self {
@@ -109,6 +110,7 @@ public enum IndicatorKind: String, Codable, CaseIterable, Identifiable, Sendable
         case .volumeProfile: "How much volume traded at each price in the bars on screen, as bars along the right edge. The longest bar (point of control) is the price where most changed hands."
         case .rsiDivergence: "RSI with divergences marked: the price makes a lower low while RSI makes a higher low (bullish), or a higher high with a lower RSI high (bearish). Marked once the low or high is confirmed, a few bars later."
         case .fill: "Shades the space between two lines, or a line and a value: one colour where the first is above, another where it is below."
+        case .marketIndex: "A stock exchange index on the price, starting at the price of the first bar on screen: above the price means the index did better over what you see. The legend shows its level and both changes."
         }
     }
 }
@@ -143,6 +145,8 @@ public struct IndicatorSpec: Codable, Hashable, Identifiable, Sendable {
     public var bands: Double?
     /// The fill's two lines and colours.
     public var fill: FillSpec?
+    /// Market index: a MarketIndex id, or "eodhd:SYMBOL" for one you typed.
+    public var index: String?
 
     public init(id: UUID = UUID(), kind: IndicatorKind, visible: Bool = true, source: PriceSource = .close,
                 maType: MAType = .sma, length: Int? = nil, length2: Int? = nil, length3: Int? = nil,
@@ -181,6 +185,7 @@ public struct IndicatorSpec: Codable, Hashable, Identifiable, Sendable {
         case .volumeProfile: ((24, 0, 0), "#5AC8FA", [])
         case .rsiDivergence: ((14, 5, 60), "#5856D6", [30, 70])
         case .fill: ((0, 0, 0), "#34C759", [])
+        case .marketIndex: ((0, 0, 0), "#FF2D55", [])
         }
     }
 
@@ -198,6 +203,7 @@ public struct IndicatorSpec: Codable, Hashable, Identifiable, Sendable {
         case .volumeProfile: "Volume profile"
         case .rsiDivergence: "RSI \(length) divergence"
         case .fill: "Fill"
+        case .marketIndex: index.flatMap(MarketIndex.resolve)?.name ?? "Market index"
         case .rsi: "RSI \(length)\(src)\(smooth)"
         case .macd: "MACD \(length) \(length2) \(length3)"
         case .stochastic: "Stoch \(length) \(length2) \(length3)"
@@ -214,7 +220,7 @@ public struct IndicatorSpec: Codable, Hashable, Identifiable, Sendable {
     public var usesAnchor: Bool { kind == .vwap || kind == .periodOpen }
     public var lengthNames: [String] {
         switch kind {
-        case .vwap, .periodOpen, .fill: []
+        case .vwap, .periodOpen, .fill, .marketIndex: []
         case .volumeProfile: ["Price rows"]
         case .rsiDivergence: ["RSI length", "Bars each side of a low/high", "Look back (bars)"]
         case .macd: ["Fast", "Slow", "Signal"]
@@ -257,7 +263,8 @@ public struct IndicatorOutput: Sendable, Identifiable {
 }
 
 public enum IndicatorEngine {
-    public static func compute(_ s: IndicatorSpec, bars: [Bar], intraday: Bool = false) -> IndicatorOutput {
+    /// - external: other series an indicator draws, by key (a market index's bars by its spec's `index`).
+    public static func compute(_ s: IndicatorSpec, bars: [Bar], intraday: Bool = false, external: [String: [Bar]] = [:]) -> IndicatorOutput {
         let src = s.source.values(bars)
         func smooth(_ v: [Double?]) -> [Double?] { s.smoothing > 1 ? Indicators.applyDefined(v) { Indicators.sma($0, s.smoothing) } : v }
         func line(_ n: String, _ v: [Double?], _ st: IndicatorLine.Style = .line, _ shade: Int = 0) -> IndicatorLine {
@@ -290,6 +297,12 @@ public enum IndicatorEngine {
             return IndicatorOutput(spec: s, lines: [line(s.label, Indicators.periodOpen(bars, anchor: s.anchor ?? .day))])
         case .volumeProfile, .fill:
             return IndicatorOutput(spec: s, lines: [])  // drawn by the chart from the bars or other lines
+        case .marketIndex:
+            // The index's own level at each bar; the chart puts it on the price scale.
+            guard let key = s.index, let idx = external[key], !idx.isEmpty else { return IndicatorOutput(spec: s, lines: [line(s.label, bars.map { _ in nil })]) }
+            let step = zip(bars, bars.dropFirst()).map { $1.time.timeIntervalSince($0.time) }.sorted().dropFirst(max(0, bars.count / 2 - 1)).first ?? 86_400
+            let daily = step >= 86_400 / 2
+            return IndicatorOutput(spec: s, lines: [line(s.label, IndexAlign.asOf(bars, index: idx, maxGap: IndexAlign.maxGap(barSeconds: daily ? max(step, 86_400) : step), daily: daily))])
         case .rsiDivergence:
             let r = smooth(Indicators.rsi(src, n))
             let d = Indicators.divergences(price: bars, oscillator: r, pivot: max(1, s.length2), lookBack: max(5, s.length3))

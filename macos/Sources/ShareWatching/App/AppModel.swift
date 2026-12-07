@@ -39,6 +39,8 @@ final class AppModel {
     var lastAsked: [String: Date] = [:]
     /// How the timed refreshes of a provider with a counted allowance are paced (tooltip note).
     var pacing: [String: String] = [:]
+    /// Market indexes found at Saxo, by MarketIndex id: the Saxo symbol ("" = not there).
+    var saxoIndexes: [String: String] = [:]
     var pausedUntil: [String: Date] = [:]
     var showSearch = false
     /// Instrument to open the order-cost sheet for, and the alert being edited.
@@ -300,6 +302,42 @@ final class AppModel {
             learnPlan(src.providerID) { EODHDPlan.intradayRefused(symbol: src.symbol, to: &$0) }
             throw ProviderError.notInPlan(what)
         }
+    }
+
+    /// The bars of a market index for a chart of `inst`: from Saxo when the chart's prices come
+    /// from Saxo and Saxo has the index, else from EODHD. Also says where they came from.
+    func indexBars(_ key: String, interval: BarInterval, for inst: Instrument) async throws -> (bars: [Bar], source: String) {
+        guard let m = MarketIndex.resolve(key) else { throw ProviderError.unknownSymbol(key) }
+        let range = DateInterval(start: .now.addingTimeInterval(-interval.defaultLookback), end: .now)
+        var saxoError: Error?
+        let src = priceSource(inst)
+        if config(src.providerID)?.kind == ProviderRegistry.saxoPrices, let p = try? provider(src.providerID) as? SaxoPriceProvider {
+            do {
+                let symbol: String?
+                if let s = saxoIndexes[m.id] { symbol = s.isEmpty ? nil : s } else {
+                    symbol = try await p.findIndex(m.saxoSearch)
+                    saxoIndexes[m.id] = symbol ?? ""
+                }
+                if let symbol {
+                    let b = try await cache.bars(provider: p, symbol: symbol, interval: interval, range: range)
+                    if !b.isEmpty { return (b, config(src.providerID)?.name ?? "Saxo") }
+                }
+            } catch is CancellationError {
+                throw CancellationError()
+            } catch {
+                saxoError = error
+            }
+        }
+        // EODHD: the instrument's own provider when it is EODHD, else the first one set up.
+        guard let e = (isEODHD(inst.providerID) ? config(inst.providerID) : nil) ?? data.providers.first(where: { $0.kind == ProviderRegistry.eodhd }),
+              let p = try? provider(e.id) else {
+            throw saxoError ?? ProviderError.notConfigured("Saxo prices or an EODHD data provider")
+        }
+        if interval.isIntraday, planFeatures(e.id)?.intraday == .no {
+            throw ProviderError.notInPlan("intraday prices of \(m.name) (and Saxo has none)")
+        }
+        let b = try await cache.bars(provider: p, symbol: m.eodhd, interval: interval, range: range)
+        return (b, e.name)
     }
 
     /// Takes an instrument's prices from another source (nil: back to its own provider).

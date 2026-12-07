@@ -247,7 +247,7 @@ public struct IndicatorAlert: Codable, Hashable, Sendable {
         case .donchian: IndicatorAlert(spec: s, subject: .price, above: true, target: .line(0))
         case .rsi, .stochastic, .fromHigh: IndicatorAlert(spec: s, subject: .line(0), above: false, target: .value(s.levels.first ?? 30))
         case .macd: IndicatorAlert(spec: s, subject: .line(0), above: true, target: .line(1))
-        case .atr, .rateOfChange: IndicatorAlert(spec: s, subject: .line(0), above: true, target: .value(s.levels.first ?? 0))
+        case .atr, .rateOfChange, .marketIndex: IndicatorAlert(spec: s, subject: .line(0), above: true, target: .value(s.levels.first ?? 0))
         }
     }
 

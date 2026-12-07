@@ -204,7 +204,8 @@ struct IndicatorAlertForm: View {
     @Binding var alert: IndicatorAlert
 
     var choices: [IndicatorSpec] {
-        let chart = model.data.chart.specs
+        // A market index needs its own prices, which the background checks don't load.
+        let chart = model.data.chart.specs.filter { $0.kind != .marketIndex }
         return chart.contains { $0.id == alert.spec.id } ? chart : [alert.spec] + chart
     }
 
