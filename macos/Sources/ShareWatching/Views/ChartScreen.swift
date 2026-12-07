@@ -312,7 +312,7 @@ struct ChartScreen: View {
             if let i = hover ?? (computed.bars.isEmpty ? nil : computed.bars.count - 1), computed.bars.indices.contains(i) {
                 let b = computed.bars[i]
                 Group {
-                    Text(dateLabel(b.time, long: true))
+                    Text(dateLabel(b.time))
                     Text("O \(Fmt.price(b.open))  H \(Fmt.price(b.high))  L \(Fmt.price(b.low))  C \(Fmt.price(b.close))")
                     if let v = b.volume { Text("V \(v.formatted(.number.notation(.compactName)))") }
                 }
@@ -785,16 +785,22 @@ struct ChartScreen: View {
         return v.formatted(.number.notation(.compactName))
     }
 
-    func dateLabel(_ d: Date, long: Bool = false) -> String {
+    /// The date of a bar in full (the header while hovering).
+    func dateLabel(_ d: Date) -> String {
         let iv = settings.interval
-        if iv.isIntraday { return d.formatted(long ? .dateTime.day().month().hour().minute() : .dateTime.hour().minute()) }
-        if long { return d.formatted(iv == .mn1 ? .dateTime.month(.abbreviated).year() : .dateTime.day().month().year()) }
-        // Axis labels name the year once the visible bars span more than about ten months.
-        let r = domainRange, bars = computed.bars
-        let span = r.isEmpty ? 0 : bars[r.upperBound - 1].time.timeIntervalSince(bars[r.lowerBound].time)
-        if span > 4 * 365 * 86_400 { return d.formatted(.dateTime.year()) }
-        if iv == .mn1 || span > 300 * 86_400 { return d.formatted(.dateTime.month(.abbreviated).year(.twoDigits)) }
-        return d.formatted(.dateTime.day().month(.abbreviated))
+        if iv.isIntraday { return d.formatted(.dateTime.day().month().hour().minute()) }
+        return d.formatted(iv == .mn1 ? .dateTime.month(.abbreviated).year() : .dateTime.day().month().year())
+    }
+
+    /// An axis mark's text: the clock on an intraday axis, the day when a new one starts, else
+    /// the day, month or year the mark starts.
+    func tickLabel(_ d: Date, _ kind: TimeAxis.Label) -> String {
+        switch kind {
+        case .time: d.formatted(.dateTime.hour().minute())
+        case .day: settings.interval.isIntraday ? d.formatted(.dateTime.weekday(.abbreviated).day()) : d.formatted(.dateTime.day().month(.abbreviated))
+        case .month: d.formatted(.dateTime.month(.abbreviated))
+        case .year: d.formatted(.dateTime.year())
+        }
     }
 
     // Shared x axis: same visible window, scroll position and hover across every pane.
@@ -806,13 +812,25 @@ struct ChartScreen: View {
 
         func body(content: Content) -> some View {
             let bars = model.computed.bars
+            // Marks on real time boundaries (round hours, new days, months, years); a new day or
+            // year is drawn stronger.
+            let ticks = TimeAxis.ticks(bars.map(\.time), visible: model.domainRange)
+            let byIndex = Dictionary(ticks.map { ($0.index, $0) }, uniquingKeysWith: { a, _ in a })
             return content
                 .chartXScale(domain: model.domainRange.lowerBound - 1 ... max(model.domainRange.upperBound, model.domainRange.lowerBound + 1))
                 .chartXAxis {
-                    AxisMarks(values: .automatic(desiredCount: 7)) { value in
-                        AxisGridLine().foregroundStyle(.quaternary)
-                        if labels, let i = value.as(Int.self), bars.indices.contains(i) {
-                            AxisValueLabel(model.dateLabel(bars[i].time))
+                    AxisMarks(values: ticks.map(\.index)) { value in
+                        let tick = value.as(Int.self).flatMap { byIndex[$0] }
+                        if tick?.major == true {
+                            AxisGridLine(stroke: StrokeStyle(lineWidth: 1)).foregroundStyle(.secondary.opacity(0.6))
+                        } else {
+                            AxisGridLine().foregroundStyle(.quaternary)
+                        }
+                        if labels, let tick, bars.indices.contains(tick.index) {
+                            AxisValueLabel {
+                                Text(model.tickLabel(bars[tick.index].time, tick.label))
+                                    .fontWeight(tick.major ? .semibold : .regular)
+                            }
                         }
                     }
                 }
