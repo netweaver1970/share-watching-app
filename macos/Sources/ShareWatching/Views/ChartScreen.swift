@@ -318,7 +318,9 @@ struct ChartScreen: View {
                 }
                 .font(.callout.monospacedDigit()).foregroundStyle(.secondary)
             }
-            Text(model.config(instrument.providerID)?.name ?? instrument.providerID)
+            // Where the chart's prices come from: the instrument's price route, else its own provider.
+            let source = model.priceSource(instrument).providerID
+            Text(model.config(source)?.name ?? source)
                 .font(.caption).padding(.horizontal, 6).padding(.vertical, 2)
                 .background(.quaternary, in: Capsule())
         }
@@ -786,8 +788,13 @@ struct ChartScreen: View {
     func dateLabel(_ d: Date, long: Bool = false) -> String {
         let iv = settings.interval
         if iv.isIntraday { return d.formatted(long ? .dateTime.day().month().hour().minute() : .dateTime.hour().minute()) }
-        if iv == .mn1 { return d.formatted(.dateTime.month(.abbreviated).year()) }
-        return d.formatted(long ? .dateTime.day().month().year() : .dateTime.day().month(.abbreviated))
+        if long { return d.formatted(iv == .mn1 ? .dateTime.month(.abbreviated).year() : .dateTime.day().month().year()) }
+        // Axis labels name the year once the visible bars span more than about ten months.
+        let r = domainRange, bars = computed.bars
+        let span = r.isEmpty ? 0 : bars[r.upperBound - 1].time.timeIntervalSince(bars[r.lowerBound].time)
+        if span > 4 * 365 * 86_400 { return d.formatted(.dateTime.year()) }
+        if iv == .mn1 || span > 300 * 86_400 { return d.formatted(.dateTime.month(.abbreviated).year(.twoDigits)) }
+        return d.formatted(.dateTime.day().month(.abbreviated))
     }
 
     // Shared x axis: same visible window, scroll position and hover across every pane.
