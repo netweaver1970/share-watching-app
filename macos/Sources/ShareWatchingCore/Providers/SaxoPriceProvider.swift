@@ -66,18 +66,28 @@ public actor SaxoPriceProvider: MarketDataProvider {
         return found.map(\.0)
     }
 
-    /// A stock exchange index at Saxo, by name: its symbol ("uic:StockIndex"), nil when not found.
-    public func findIndex(_ name: String) async throws -> String? {
-        let rows = try await Self.rows(call("/ref/v1/instruments", ["Keywords": name, "AssetTypes": "StockIndex"]))
-        return Self.bestIndex(Self.instruments(rows, providerID: id), name: name)?.symbol
+    /// An index at Saxo by one of its names, as `assetType` (StockIndex, or CfdOnIndex for a CFD
+    /// that follows it): its symbol ("uic:Type"), nil when not found.
+    public func findIndex(_ names: [String], assetType: String) async throws -> String? {
+        for name in names where !name.isEmpty {
+            let rows = try await Self.rows(call("/ref/v1/instruments", ["Keywords": name, "AssetTypes": assetType]))
+            if let k = Self.bestIndex(Self.instruments(rows, providerID: id), name: name) { return k.symbol }
+        }
+        return nil
     }
 
-    /// The answer whose description names the index best: the same name, then one that starts or
-    /// contains it, else the first.
+    /// The answer that names the index: by description or Saxo's symbol, the same, then one that
+    /// starts with or contains it (spaces and signs ignored). None otherwise: a wrong index is
+    /// worse than none.
     static func bestIndex(_ found: [(Instrument, SaxoKey)], name: String) -> SaxoKey? {
-        let n = name.lowercased()
-        let byName = found.map { ($0.0.name.lowercased(), $0.1) }
-        return (byName.first { $0.0 == n } ?? byName.first { $0.0.hasPrefix(n) } ?? byName.first { $0.0.contains(n) } ?? byName.first)?.1
+        func norm(_ x: String) -> String { x.lowercased().filter { $0.isLetter || $0.isNumber } }
+        let n = norm(name)
+        guard !n.isEmpty else { return nil }
+        let names = found.map { ([norm($0.0.name), norm($0.0.symbol)], $0.1) }
+        for test in [{ (x: String) in x == n }, { $0.hasPrefix(n) }, { $0.contains(n) }] {
+            if let hit = names.first(where: { $0.0.contains(where: test) }) { return hit.1 }
+        }
+        return nil
     }
 
     /// Search answers as instruments with their Saxo key (the symbol is Saxo's, e.g. "VWCE:xetr").

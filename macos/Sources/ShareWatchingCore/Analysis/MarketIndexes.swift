@@ -13,38 +13,41 @@ public struct MarketIndex: Hashable, Sendable, Identifiable {
     public var eodhd: String
     /// What to search for at Saxo (asset type StockIndex).
     public var saxoSearch: String
+    /// The names of Saxo's CFD that follows the index, when it has no index prices.
+    public var saxoCFD: [String]
 
-    public init(_ id: String, _ name: String, _ region: String, _ eodhd: String, saxo: String? = nil) {
+    public init(_ id: String, _ name: String, _ region: String, _ eodhd: String, saxo: String? = nil, cfd: [String] = []) {
         self.id = id
         self.name = name
         self.region = region
         self.eodhd = eodhd
         self.saxoSearch = saxo ?? name
+        self.saxoCFD = cfd
     }
 
     public static let regions = ["United States", "Europe", "Asia and Pacific", "Americas"]
 
     public static let all: [MarketIndex] = [
-        MarketIndex("sp500", "S&P 500", "United States", "GSPC.INDX"),
-        MarketIndex("nasdaq100", "Nasdaq 100", "United States", "NDX.INDX"),
+        MarketIndex("sp500", "S&P 500", "United States", "GSPC.INDX", cfd: ["US 500", "US500"]),
+        MarketIndex("nasdaq100", "Nasdaq 100", "United States", "NDX.INDX", cfd: ["US Tech 100", "USNAS100"]),
         MarketIndex("nasdaq", "Nasdaq Composite", "United States", "IXIC.INDX"),
-        MarketIndex("dow", "Dow Jones Industrial Average", "United States", "DJI.INDX", saxo: "Dow Jones Industrial"),
-        MarketIndex("russell2000", "Russell 2000", "United States", "RUT.INDX"),
-        MarketIndex("stoxx50", "Euro Stoxx 50", "Europe", "STOXX50E.INDX"),
+        MarketIndex("dow", "Dow Jones Industrial Average", "United States", "DJI.INDX", saxo: "Dow Jones Industrial", cfd: ["US 30", "US30"]),
+        MarketIndex("russell2000", "Russell 2000", "United States", "RUT.INDX", cfd: ["US 2000", "US2000"]),
+        MarketIndex("stoxx50", "Euro Stoxx 50", "Europe", "STOXX50E.INDX", cfd: ["EU Stoxx50", "EU50"]),
         MarketIndex("stoxx600", "STOXX Europe 600", "Europe", "STOXX.INDX", saxo: "Stoxx Europe 600"),
-        MarketIndex("dax", "DAX", "Europe", "GDAXI.INDX"),
-        MarketIndex("cac40", "CAC 40", "Europe", "FCHI.INDX"),
-        MarketIndex("aex", "AEX", "Europe", "AEX.INDX"),
+        MarketIndex("dax", "DAX", "Europe", "GDAXI.INDX", cfd: ["Germany 40", "GER40"]),
+        MarketIndex("cac40", "CAC 40", "Europe", "FCHI.INDX", cfd: ["France 40", "FRA40"]),
+        MarketIndex("aex", "AEX", "Europe", "AEX.INDX", cfd: ["Netherlands 25", "NETH25"]),
         MarketIndex("bel20", "BEL 20", "Europe", "BFX.INDX"),
-        MarketIndex("ftse100", "FTSE 100", "Europe", "FTSE.INDX"),
-        MarketIndex("smi", "SMI", "Europe", "SSMI.INDX", saxo: "Swiss Market Index"),
-        MarketIndex("ibex35", "IBEX 35", "Europe", "IBEX.INDX"),
-        MarketIndex("ftsemib", "FTSE MIB", "Europe", "FTSEMIB.INDX"),
-        MarketIndex("nikkei", "Nikkei 225", "Asia and Pacific", "N225.INDX"),
-        MarketIndex("hangseng", "Hang Seng", "Asia and Pacific", "HSI.INDX"),
+        MarketIndex("ftse100", "FTSE 100", "Europe", "FTSE.INDX", cfd: ["UK 100", "UK100"]),
+        MarketIndex("smi", "SMI", "Europe", "SSMI.INDX", saxo: "Swiss Market Index", cfd: ["Switzerland 20", "SWISS20"]),
+        MarketIndex("ibex35", "IBEX 35", "Europe", "IBEX.INDX", cfd: ["Spain 35", "SPAIN35"]),
+        MarketIndex("ftsemib", "FTSE MIB", "Europe", "FTSEMIB.INDX", cfd: ["Italy 40", "ITALY40"]),
+        MarketIndex("nikkei", "Nikkei 225", "Asia and Pacific", "N225.INDX", cfd: ["Japan 225", "JP225"]),
+        MarketIndex("hangseng", "Hang Seng", "Asia and Pacific", "HSI.INDX", cfd: ["Hong Kong 50", "HK50"]),
         MarketIndex("shanghai", "Shanghai Composite", "Asia and Pacific", "SSEC.INDX"),
         MarketIndex("kospi", "KOSPI", "Asia and Pacific", "KS11.INDX"),
-        MarketIndex("asx200", "S&P/ASX 200", "Asia and Pacific", "AXJO.INDX", saxo: "ASX 200"),
+        MarketIndex("asx200", "S&P/ASX 200", "Asia and Pacific", "AXJO.INDX", saxo: "ASX 200", cfd: ["Australia 200", "AUS200"]),
         MarketIndex("nifty50", "Nifty 50", "Asia and Pacific", "NSEI.INDX"),
         MarketIndex("tsx", "S&P/TSX Composite", "Americas", "GSPTSE.INDX", saxo: "TSX"),
         MarketIndex("bovespa", "Bovespa", "Americas", "BVSP.INDX"),

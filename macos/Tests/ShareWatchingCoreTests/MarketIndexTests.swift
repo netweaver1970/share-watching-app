@@ -10,6 +10,7 @@ import Testing
     func bar(_ t: Date, _ c: Double) -> Bar { Bar(time: t, open: c, high: c, low: c, close: c) }
 
     @Test func catalogAndTypedSymbols() {
+        #expect(MarketIndex.resolve("dax")?.saxoCFD.contains("Germany 40") == true)
         #expect(MarketIndex.resolve("cac40")?.eodhd == "FCHI.INDX")
         #expect(MarketIndex.resolve("eodhd:OMXS30.INDX")?.eodhd == "OMXS30.INDX")
         #expect(MarketIndex.resolve("eodhd:") == nil)
@@ -69,5 +70,12 @@ import Testing
         #expect(SaxoPriceProvider.bestIndex(rows, name: "CAC 40")?.uic == "2")
         #expect(SaxoPriceProvider.bestIndex([found("Dow Jones Industrial Average", "9")], name: "Dow Jones Industrial")?.uic == "9")
         #expect(SaxoPriceProvider.bestIndex([], name: "DAX") == nil)
+        // A CFD by its name or Saxo's symbol; another index is never taken instead.
+        let cfds = [(Instrument(symbol: "US500.I", name: "US 500", providerID: "s"), SaxoPriceProvider.SaxoKey(uic: "4913", assetType: "CfdOnIndex")),
+                    (Instrument(symbol: "USNAS100.I", name: "US Tech 100 NAS", providerID: "s"), SaxoPriceProvider.SaxoKey(uic: "4912", assetType: "CfdOnIndex"))]
+        #expect(SaxoPriceProvider.bestIndex(cfds, name: "US 500")?.uic == "4913")
+        #expect(SaxoPriceProvider.bestIndex(cfds, name: "USNAS100")?.uic == "4912")
+        #expect(SaxoPriceProvider.bestIndex(cfds, name: "Germany 40") == nil)
+        #expect(SaxoPriceProvider.bestIndex(rows, name: "DAX") == nil)
     }
 }

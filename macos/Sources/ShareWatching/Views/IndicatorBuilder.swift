@@ -168,7 +168,7 @@ private struct IndexRows: View {
                 .onSubmit { if !typed.isEmpty { spec.index = MarketIndex.custom + typed.uppercased() } }
                 .onAppear { typed = String(spec.index?.dropFirst(MarketIndex.custom.count) ?? "") }
         }
-        Text("Prices come from Saxo when the chart's prices do (no daily limit), else from EODHD: one call a day for daily bars; EODHD intraday needs a plan that includes it.")
+        Text("With Saxo prices set up, the index comes from Saxo, or from Saxo's CFD that follows it when Saxo has no index prices (no daily limit, intraday too); else from EODHD: one call a day for daily bars, intraday only with a plan that includes it. The legend says which.")
             .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
     }
 }

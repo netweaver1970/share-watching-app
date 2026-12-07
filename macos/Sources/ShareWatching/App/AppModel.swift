@@ -39,7 +39,7 @@ final class AppModel {
     var lastAsked: [String: Date] = [:]
     /// How the timed refreshes of a provider with a counted allowance are paced (tooltip note).
     var pacing: [String: String] = [:]
-    /// Market indexes found at Saxo, by MarketIndex id: the Saxo symbol ("" = not there).
+    /// Market indexes found at Saxo, by MarketIndex id and asset type: the Saxo symbol ("" = not there).
     var saxoIndexes: [String: String] = [:]
     var pausedUntil: [String: Date] = [:]
     var showSearch = false
@@ -304,28 +304,33 @@ final class AppModel {
         }
     }
 
-    /// The bars of a market index for a chart of `inst`: from Saxo when the chart's prices come
-    /// from Saxo and Saxo has the index, else from EODHD. Also says where they came from.
+    /// The bars of a market index for a chart of `inst`, and where they came from: Saxo's index
+    /// prices, else Saxo's CFD that follows the index (both without a daily limit), else EODHD.
     func indexBars(_ key: String, interval: BarInterval, for inst: Instrument) async throws -> (bars: [Bar], source: String) {
         guard let m = MarketIndex.resolve(key) else { throw ProviderError.unknownSymbol(key) }
         let range = DateInterval(start: .now.addingTimeInterval(-interval.defaultLookback), end: .now)
         var saxoError: Error?
+        // Saxo: the chart's own price source when it is Saxo, else the first Saxo price source.
         let src = priceSource(inst)
-        if config(src.providerID)?.kind == ProviderRegistry.saxoPrices, let p = try? provider(src.providerID) as? SaxoPriceProvider {
-            do {
-                let symbol: String?
-                if let s = saxoIndexes[m.id] { symbol = s.isEmpty ? nil : s } else {
-                    symbol = try await p.findIndex(m.saxoSearch)
-                    saxoIndexes[m.id] = symbol ?? ""
-                }
-                if let symbol {
+        let saxoID = config(src.providerID)?.kind == ProviderRegistry.saxoPrices ? src.providerID
+            : data.providers.first { $0.kind == ProviderRegistry.saxoPrices }?.id
+        if let saxoID, let p = try? provider(saxoID) as? SaxoPriceProvider {
+            for (type, names, label) in [("StockIndex", [m.saxoSearch], "Saxo"), ("CfdOnIndex", m.saxoCFD, "Saxo, index CFD")] where !names.isEmpty {
+                do {
+                    let cacheKey = m.id + "|" + type
+                    let symbol: String?
+                    if let s = saxoIndexes[cacheKey] { symbol = s.isEmpty ? nil : s } else {
+                        symbol = try await p.findIndex(names, assetType: type)
+                        saxoIndexes[cacheKey] = symbol ?? ""
+                    }
+                    guard let symbol else { continue }
                     let b = try await cache.bars(provider: p, symbol: symbol, interval: interval, range: range)
-                    if !b.isEmpty { return (b, config(src.providerID)?.name ?? "Saxo") }
+                    if !b.isEmpty { return (b, label) }
+                } catch is CancellationError {
+                    throw CancellationError()
+                } catch {
+                    saxoError = error   // e.g. no market data for the index: try the CFD, then EODHD
                 }
-            } catch is CancellationError {
-                throw CancellationError()
-            } catch {
-                saxoError = error
             }
         }
         // EODHD: the instrument's own provider when it is EODHD, else the first one set up.
@@ -334,10 +339,10 @@ final class AppModel {
             throw saxoError ?? ProviderError.notConfigured("Saxo prices or an EODHD data provider")
         }
         if interval.isIntraday, planFeatures(e.id)?.intraday == .no {
-            throw ProviderError.notInPlan("intraday prices of \(m.name) (and Saxo has none)")
+            throw saxoError ?? ProviderError.notInPlan("intraday prices of \(m.name) (and Saxo has none)")
         }
         let b = try await cache.bars(provider: p, symbol: m.eodhd, interval: interval, range: range)
-        return (b, e.name)
+        return (b, "EODHD")
     }
 
     /// Takes an instrument's prices from another source (nil: back to its own provider).

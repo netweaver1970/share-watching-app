@@ -101,8 +101,9 @@ struct ChartScreen: View {
 
     @State private var raw: [Bar] = []
     @State private var computed = Computed()
-    /// The market indexes on the chart: their bars, and why one has none.
+    /// The market indexes on the chart: their bars, where they came from, and why one has none.
     @State private var indexBars: [String: [Bar]] = [:]
+    @State private var indexSources: [String: String] = [:]
     @State private var indexNotes: [String: String] = [:]
     /// The general setup and this symbol's own setup as they were before the latest change:
     /// what an undo puts back (both, so turning Own Setup off and undoing restores it exactly).
@@ -246,11 +247,12 @@ struct ChartScreen: View {
     /// Loads the bars of the market indexes on the chart (again when one is added, or the
     /// instrument or interval changes; the bar cache keeps what was loaded before).
     func loadIndexes() async {
-        var bars: [String: [Bar]] = [:], notes: [String: String] = [:]
+        var bars: [String: [Bar]] = [:], sources: [String: String] = [:], notes: [String: String] = [:]
         for k in indexKeys {
             do {
                 let r = try await model.indexBars(k, interval: settings.interval, for: instrument)
                 bars[k] = r.bars
+                sources[k] = r.source
             } catch is CancellationError {
                 return
             } catch {
@@ -258,6 +260,7 @@ struct ChartScreen: View {
             }
         }
         indexBars = bars
+        indexSources = sources
         indexNotes = notes
         computed = Computed(raw: raw, settings: settings, external: bars)
     }
@@ -796,7 +799,8 @@ struct ChartScreen: View {
         let own = IndexAlign.change(computed.bars.map { Optional($0.close) }, in: r)
         func pct(_ v: Double) -> String { (v >= 0 ? "+" : "") + v.formatted(.number.precision(.fractionLength(1))) + "%" }
         return [level.map { $0.formatted(.number.precision(.fractionLength(0...2))) }, pct(ch) + " on screen",
-                own.map { "\(instrument.symbol) " + pct($0) }].compactMap { $0 }.joined(separator: "  ")
+                own.map { "\(instrument.symbol) " + pct($0) },
+                o.spec.index.flatMap { indexSources[$0] }.map { "(\($0))" }].compactMap { $0 }.joined(separator: "  ")
     }
 
     func indicatorPane(_ o: IndicatorOutput) -> some View {
