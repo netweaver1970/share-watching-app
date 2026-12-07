@@ -265,7 +265,7 @@ struct PlanBadges: View {
         case .unknown: lines.append("Intraday: not known yet; learnt from the first intraday request.")
         }
         if let c = f.checked { lines.append("Stream tested \(c.formatted(date: .abbreviated, time: .shortened)).") }
-        if let b = model.apiBudgets[pid], b.known { lines.append(BudgetBadge.details(b)) }
+        if let b = model.apiBudgets[pid], b.known { lines.append(BudgetBadge.details(b, pacing: model.pacing[pid])) }
         return lines.joined(separator: "\n")
     }
 }
@@ -280,9 +280,10 @@ struct BudgetBadge: View {
             .foregroundStyle(budget.exhausted ? Color.red : low ? Color.orange : Color.secondary)
     }
 
-    static func details(_ b: APIBudget) -> String {
+    static func details(_ b: APIBudget, pacing: String? = nil) -> String {
         var s = "API calls today: \(b.used.formatted()) of \(b.limit.formatted()) used, \(b.remaining.formatted()) left (resets at midnight GMT)."
         s += " \(b.reserve.formatted()) are kept for what you open: price refreshes and background checks stop before that."
+        if let pacing { s += " " + pacing }
         if b.heldBack > 0 { s += " \(b.heldBack) background request\(b.heldBack == 1 ? "" : "s") held back so far." }
         if b.exhausted { s += " The allowance is used up: only what you open is still tried." }
         if !b.spent.isEmpty {

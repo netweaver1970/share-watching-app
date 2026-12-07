@@ -156,6 +156,22 @@ struct BrokerEditor: View {
             .map { k in kind?.fields.first { $0.key == k }?.label ?? k }
     }
 
+    /// The redirect the app sends, without its port (the port is picked when signing in).
+    var redirectShown: String? {
+        guard kind?.fields.contains(where: { $0.key == "redirect" }) == true else { return nil }
+        let typed = URL(string: config.values["redirect"] ?? "")
+        let path = typed?.path.isEmpty == false ? typed!.path : (URL(string: kind?.fields.first { $0.key == "redirect" }?.placeholder ?? "")?.path ?? "/")
+        return "http://localhost" + path
+    }
+
+    /// The app catches the sign-in on this Mac over plain http: an https redirect can never match.
+    var redirectWarning: String? {
+        guard let r = redirectShown, let typed = config.values["redirect"], !typed.isEmpty else { return nil }
+        let u = URL(string: typed)
+        guard u?.scheme?.lowercased() != "http" || (u?.host() ?? "").lowercased() != "localhost" else { return nil }
+        return "The app catches the sign-in on this Mac over plain http, so it sends \(r). Use that here and in the app registration on the broker's developer site; https cannot work."
+    }
+
     var signInSection: some View {
         Section("Sign-in") {
             HStack {
@@ -175,6 +191,14 @@ struct BrokerEditor: View {
                         .help(missingForSignIn.isEmpty ? "" : "Fill in " + missingForSignIn.joined(separator: ", ") + " first")
                     if signedIn == true { Button("Sign Out") { Task { await model.signOut(broker: config.id); await refreshSignedIn() } } }
                 }
+            }
+            if let w = redirectWarning {
+                Label(w, systemImage: "exclamationmark.triangle.fill").font(.caption).foregroundStyle(.orange)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            if model.signingIn == config.id, let r = redirectShown {
+                Text("If the browser says the redirect is not registered: the app registration on the broker's developer site must list \(r) exactly (any port is accepted).")
+                    .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             }
             Text("You sign in on \(config.name)'s own page in your browser; the app never sees your password. It keeps the session in the Keychain and renews it while you use it.")
                 .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)

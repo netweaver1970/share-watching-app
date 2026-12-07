@@ -137,7 +137,7 @@ public actor SaxoBroker: BrowserSignIn {
             help: BrokerHelp(
                 title: "Setting up Saxo",
                 steps: ["1. Sign in on developer.saxo with your Saxo login and create an application (Apps → Add app).",
-                        "2. Grant type: PKCE. Redirect URL: http://localhost/sharewatching (any port is accepted).",
+                        "2. Grant type: PKCE. Redirect URL: http://localhost/sharewatching, with http and not https (the app catches the sign-in on this Mac; any port is accepted).",
                         "3. Copy its App Key into App key above, keep the environment on SIM, and sign in.",
                         "4. Try orders on SIM (simulated money). For LIVE, Saxo asks you to create a live app once your account is funded; then switch the environment and sign in again.",
                         "For a quick test on SIM, a 24-hour token from developer.saxo works without an app."],

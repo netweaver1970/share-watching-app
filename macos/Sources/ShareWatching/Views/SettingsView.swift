@@ -647,9 +647,9 @@ struct APICallsSection: View {
                 ForEach([0.0, 5, 10, 20, 30], id: \.self) { v in Text("\(Int(v))% of the daily allowance").tag(v) }
             }
             if let b = model.apiBudgets[config.id], b.known {
-                Text(BudgetBadge.details(b)).font(.caption).foregroundStyle(.secondary)
+                Text(BudgetBadge.details(b, pacing: model.pacing[config.id])).font(.caption).foregroundStyle(.secondary)
             }
-            Text("Requests are planned by priority: what you open first, then the pages you are on, exchange rates, price refreshes and background checks (alerts, triggers). Identical requests share one answer, calls are paced under the per-minute limit, and price refreshes and background checks stop when only the reserve is left.")
+            Text("Requests are planned by priority: what you open first, then the pages you are on, exchange rates, price refreshes and background checks (alerts, triggers). Identical requests share one answer, calls are paced under the per-minute limit, and price refreshes and background checks stop when only the reserve is left. Price refreshes are spread over the trading hours left, so the calls last until the allowance resets: a listing is refreshed while its market is open, once after its close, and not at night or at the weekend.")
                 .font(.caption).foregroundStyle(.secondary)
         }
     }

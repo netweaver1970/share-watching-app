@@ -35,6 +35,10 @@ final class AppModel {
     var drawingTarget: [String: UUID] = [:]
     var lastRefresh: Date?
     var lastPoll: [String: Date] = [:]
+    /// When each instrument last got a price (for pacing a counted allowance).
+    var lastAsked: [String: Date] = [:]
+    /// How the timed refreshes of a provider with a counted allowance are paced (tooltip note).
+    var pacing: [String: String] = [:]
     var pausedUntil: [String: Date] = [:]
     var showSearch = false
     /// Instrument to open the order-cost sheet for, and the alert being edited.
@@ -463,6 +467,7 @@ final class AppModel {
         let now = Date.now
         let values = holdingValues()
         var anyAnswer = false
+        var trimmed: Set<String> = []
         await withTaskGroup(of: (String, [Instrument], Result<[Quote], Error>).self) { group in
             for (pid, all) in byProvider {
                 guard let p = try? provider(pid) else {
@@ -471,9 +476,25 @@ final class AppModel {
                 }
                 // A pause (rate limit, allowance used up) holds the timed polls; ⌘R tries anyway.
                 if !force, let until = pausedUntil[pid], until > now { continue }
+                var all = all
+                var pollsOpenMarkets = true
                 if !force {
                     guard let every = pollSeconds(pid, p) else { continue }
-                    if let last = lastPoll[pid], now.timeIntervalSince(last) < every - 1 { continue }
+                    if let b = apiBudgets[pid], b.known, b.symbolsAllowed(asked: false) > 0 {
+                        // A counted allowance lasts the day: refreshes are spread over the trading
+                        // hours left, and a listing whose market is closed waits (one closing price).
+                        let pace = QuotePacing.plan(all, lastAsked: lastAsked, lastPoll: lastPoll[pid],
+                                                    spendable: b.symbolsAllowed(asked: false), minimum: every,
+                                                    now: now, reset: Calendar.utcGregorian.startOfDay(for: now).addingTimeInterval(86_400))
+                        pacing[pid] = QuotePacing.note(pace)
+                        let ask = Set(pace.ask)
+                        pollsOpenMarkets = pace.interval.map { i in lastPoll[pid].map { now.timeIntervalSince($0) >= i - 1 } ?? true } ?? false
+                        all = all.filter { ask.contains($0.id) }
+                        if all.isEmpty { continue }
+                    } else {
+                        pacing[pid] = nil
+                        if let last = lastPoll[pid], now.timeIntervalSince(last) < every - 1 { continue }
+                    }
                 }
                 // With a counted allowance each symbol costs a call: what you hold comes first,
                 // largest first, and a refresh takes only what is left (timed ones above the reserve).
@@ -490,11 +511,12 @@ final class AppModel {
                     if insts.count > allowed {
                         let skipped = insts.dropFirst(allowed).map(\.symbol)
                         insts = Array(insts.prefix(allowed))
+                        trimmed.insert(pid)
                         quoteErrors[pid] = "Only \(allowed) call\(allowed == 1 ? "" : "s") to spare: refreshed \(insts.map(\.symbol).joined(separator: ", ")); "
                             + "\(skipped.prefix(4).joined(separator: ", "))\(skipped.count > 4 ? " and \(skipped.count - 4) more" : "") wait until the allowance resets at \(reset)."
                     }
                 }
-                lastPoll[pid] = now
+                if force || pollsOpenMarkets { lastPoll[pid] = now }
                 // ⌘R is something you asked for; the timed polls give way to it.
                 let priority: RequestPriority = force ? .interactive : .refresh
                 let asked = insts.map { source[$0.id]!.symbol }
@@ -508,8 +530,8 @@ final class AppModel {
                 switch result {
                 case .success(let qs):
                     anyAnswer = true
-                    let all = byProvider[pid]?.count ?? insts.count
-                    if insts.count == all { quoteErrors[pid] = nil }   // a trimmed refresh keeps its note
+                    if !trimmed.contains(pid) { quoteErrors[pid] = nil }   // a trimmed refresh keeps its note
+                    for i in insts { lastAsked[i.id] = .now }
                     for q in qs {
                         // Providers may echo the symbol differently (e.g. EODHD drops nothing, others upper-case).
                         if let inst = insts.first(where: { source[$0.id]!.symbol.caseInsensitiveCompare(q.symbol) == .orderedSame })
