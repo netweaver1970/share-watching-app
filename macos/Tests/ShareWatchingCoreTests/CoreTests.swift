@@ -1366,6 +1366,18 @@ actor PlannerTransport {
         #expect(b.used == 15 + 10)
     }
 
+    @Test func symbolsAllowedByARefresh() {
+        var b = APIBudget()
+        #expect(b.symbolsAllowed(asked: false) == .max)          // allowance not known yet
+        b.dailyLimit = 20; b.usedAtSync = 18                     // 2 left, reserve 2
+        #expect(b.symbolsAllowed(asked: true) == 2)
+        #expect(b.symbolsAllowed(asked: false) == 0)
+        b.usedAtSync = 10
+        #expect(b.symbolsAllowed(asked: false) == 8)
+        b.usedAtSync = 25
+        #expect(b.symbolsAllowed(asked: true) == 0)
+    }
+
     @Test func identicalRequestsShareOneCall() async throws {
         let t = PlannerTransport(), p = planner(t)
         async let a = p.fetch(url("eod/A.US?x=1"))

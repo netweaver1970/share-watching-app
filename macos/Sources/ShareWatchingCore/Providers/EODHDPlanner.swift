@@ -46,6 +46,13 @@ public struct APIBudget: Equatable, Sendable {
     public var used: Int { usedAtSync + usedSince }
     public var limit: Int { dailyLimit + extra }
     public var remaining: Int { max(0, limit - used) }
+
+    /// How many symbols a quote refresh may ask for (one call each): all that is left for what
+    /// you ask (⌘R), what is above the reserve for the timed refreshes. Unlimited when not known.
+    public func symbolsAllowed(asked: Bool) -> Int {
+        guard known else { return .max }
+        return max(0, asked ? remaining : remaining - reserve)
+    }
     public var reserve: Int { Int((Double(dailyLimit) * reservePercent / 100).rounded()) }
 }
 

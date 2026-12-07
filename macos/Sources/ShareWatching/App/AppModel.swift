@@ -426,16 +426,38 @@ final class AppModel {
         symbols = symbols.filter { !(isStreamed($0) && quotes[$0.id] != nil) }
         let byProvider = Dictionary(grouping: symbols, by: \.providerID)
         let now = Date.now
+        let values = holdingValues()
+        var anyAnswer = false
         await withTaskGroup(of: (String, [Instrument], Result<[Quote], Error>).self) { group in
-            for (pid, insts) in byProvider {
+            for (pid, all) in byProvider {
                 guard let p = try? provider(pid) else {
                     quoteErrors[pid] = "Provider not configured"
                     continue
                 }
-                if let until = pausedUntil[pid], until > now { continue }
+                // A pause (rate limit, allowance used up) holds the timed polls; ⌘R tries anyway.
+                if !force, let until = pausedUntil[pid], until > now { continue }
                 if !force {
                     guard let every = pollSeconds(pid, p) else { continue }
                     if let last = lastPoll[pid], now.timeIntervalSince(last) < every - 1 { continue }
+                }
+                // With a counted allowance each symbol costs a call: what you hold comes first,
+                // largest first, and a refresh takes only what is left (timed ones above the reserve).
+                var insts = all.sorted { (values[$0.id] ?? -1, $1.symbol) > (values[$1.id] ?? -1, $0.symbol) }
+                if let b = apiBudgets[pid], b.known {
+                    let allowed = b.symbolsAllowed(asked: force)
+                    let reset = Calendar.utcGregorian.startOfDay(for: now).addingTimeInterval(86_400).formatted(date: .omitted, time: .shortened)
+                    if allowed <= 0 {
+                        quoteErrors[pid] = force
+                            ? "No API calls left today: prices stay at their last value until the allowance resets at \(reset)."
+                            : "Price refreshes paused: \(b.remaining) call\(b.remaining == 1 ? "" : "s") left today, kept for what you open. ⌘R refreshes what you hold with them; the allowance resets at \(reset)."
+                        continue
+                    }
+                    if insts.count > allowed {
+                        let skipped = insts.dropFirst(allowed).map(\.symbol)
+                        insts = Array(insts.prefix(allowed))
+                        quoteErrors[pid] = "Only \(allowed) call\(allowed == 1 ? "" : "s") to spare: refreshed \(insts.map(\.symbol).joined(separator: ", ")); "
+                            + "\(skipped.prefix(4).joined(separator: ", "))\(skipped.count > 4 ? " and \(skipped.count - 4) more" : "") wait until the allowance resets at \(reset)."
+                    }
                 }
                 lastPoll[pid] = now
                 // ⌘R is something you asked for; the timed polls give way to it.
@@ -449,7 +471,9 @@ final class AppModel {
             for await (pid, insts, result) in group {
                 switch result {
                 case .success(let qs):
-                    quoteErrors[pid] = nil
+                    anyAnswer = true
+                    let all = byProvider[pid]?.count ?? insts.count
+                    if insts.count == all { quoteErrors[pid] = nil }   // a trimmed refresh keeps its note
                     for q in qs {
                         // Providers may echo the symbol differently (e.g. EODHD drops nothing, others upper-case).
                         if let inst = insts.first(where: { $0.symbol.caseInsensitiveCompare(q.symbol) == .orderedSame })
@@ -475,7 +499,7 @@ final class AppModel {
                 }
             }
         }
-        lastRefresh = .now
+        if anyAnswer { lastRefresh = .now }
         await checkAlerts()
         await checkTriggers()
     }
