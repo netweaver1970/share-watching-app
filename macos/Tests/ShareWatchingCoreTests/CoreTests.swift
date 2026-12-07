@@ -1588,3 +1588,18 @@ actor PlannerTransport {
         #expect(TriggerLog.add([again], to: &log, dismissed: dismissed).isEmpty)
     }
 }
+
+@Suite struct LaunchBackupTests {
+    @Test func keepsTheLastCopies() throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("swbackup-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let store = AppDataStore(directory: dir)
+        #expect(store.backup() == nil)                       // nothing to copy yet
+        try store.save(.initial)
+        for i in 0..<5 { #expect(store.backup(now: Date(timeIntervalSince1970: Double(i) * 60), keep: 3) != nil) }
+        let names = try FileManager.default.contentsOfDirectory(atPath: store.backupFolder.path).sorted()
+        #expect(names.count == 3)
+        #expect(names.first == "data-1970-01-01T00-02-00Z.json")
+        #expect(store.load().providers == AppData.initial.providers)
+    }
+}

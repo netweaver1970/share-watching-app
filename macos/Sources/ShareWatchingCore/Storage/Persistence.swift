@@ -274,6 +274,26 @@ public struct AppDataStore: Sendable {
         }
     }
 
+    /// The folder of the launch copies, next to the data file.
+    public var backupFolder: URL { url.deletingLastPathComponent().appendingPathComponent("Backups", isDirectory: true) }
+
+    /// A copy of the data file as this launch found it, before anything is saved over it; the
+    /// last `keep` copies are kept. A copy of the app that knows fewer settings (an older version)
+    /// drops what it does not know when it saves: the copy is what brings them back.
+    @discardableResult
+    public func backup(now: Date = .now, keep: Int = 10) -> URL? {
+        let fm = FileManager.default
+        guard fm.fileExists(atPath: url.path) else { return nil }
+        try? fm.createDirectory(at: backupFolder, withIntermediateDirectories: true)
+        let stamp = ISO8601DateFormatter().string(from: now).replacingOccurrences(of: ":", with: "-")
+        let copy = backupFolder.appendingPathComponent("data-\(stamp).json")
+        guard (try? fm.copyItem(at: url, to: copy)) != nil else { return nil }
+        let all = ((try? fm.contentsOfDirectory(atPath: backupFolder.path)) ?? [])
+            .filter { $0.hasPrefix("data-") && $0.hasSuffix(".json") }.sorted()
+        for old in all.dropLast(max(1, keep)) { try? fm.removeItem(at: backupFolder.appendingPathComponent(old)) }
+        return copy
+    }
+
     public func save(_ data: AppData) throws {
         try JSONEncoder.app.encode(data).write(to: url, options: .atomic)
     }
