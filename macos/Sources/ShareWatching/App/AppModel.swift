@@ -1058,9 +1058,9 @@ extension AppModel {
         }
     }
 
-    /// Intervals the plan lacks for this instrument's provider (shown greyed out).
+    /// Intervals the plan of this instrument's price source lacks (shown greyed out).
     func lockedIntervals(for inst: Instrument) -> Set<BarInterval> {
-        planFeatures(inst.providerID)?.intraday == .no ? Set(BarInterval.allCases.filter(\.isIntraday)) : []
+        planFeatures(priceSource(inst).providerID)?.intraday == .no ? Set(BarInterval.allCases.filter(\.isIntraday)) : []
     }
 
     /// The interval a chart can load: daily when the plan has no intraday prices.
@@ -1070,7 +1070,7 @@ extension AppModel {
 
     /// Why intraday is locked for this instrument's provider, nil when it isn't.
     func intradayLockNote(_ inst: Instrument) -> String? {
-        guard let f = planFeatures(inst.providerID), f.intraday == .no else { return nil }
+        guard let f = planFeatures(priceSource(inst).providerID), f.intraday == .no else { return nil }
         return f.intradayNote.isEmpty ? "Your EODHD plan has no intraday prices." : f.intradayNote
     }
 }
