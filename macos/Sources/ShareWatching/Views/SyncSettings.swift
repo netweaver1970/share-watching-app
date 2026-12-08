@@ -174,8 +174,13 @@ struct PassphraseSheet: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             Text(title).font(.headline)
-            SecureField("Passphrase", text: $pass)
-            if isNew { SecureField("Again", text: $again) }
+            // Marked as a password, so a password manager can fill it: Apple Passwords (Touch ID)
+            // from the key in the field, KeePassXC with Auto-Type, KeePassium or Strongbox on iPhone.
+            SecureField("Passphrase", text: $pass).textContentType(.password)
+            if isNew { SecureField("Again", text: $again).textContentType(.password) }
+            Text(isNew ? "Save it in your password manager (a KeePassXC entry, for example) before you continue."
+                       : "Fill it from your password manager: KeePassXC's Auto-Type, or Apple Passwords with Touch ID.")
+                .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             if let p = problem, !p.isEmpty { Text(p).font(.caption).foregroundStyle(.secondary) }
             if let error { Text(error).font(.caption).foregroundStyle(.red) }
             if isNew {
