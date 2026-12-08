@@ -107,10 +107,15 @@ struct PassphraseSheet: View {
                 Section {
                     SecureField("Passphrase", text: $pass)
                         .textContentType(.password)
+                        .textInputAutocapitalization(.never)
+                        .autocorrectionDisabled()
                         .submitLabel(.go)
                         .onSubmit(go)
                 } footer: {
-                    Text("The passphrase you chose when creating the data file on the Mac. It's turned into the key once; only the key is kept, in this device's Keychain.")
+                    VStack(alignment: .leading, spacing: 6) {
+                        Text("Fill it from your password manager (KeePassium, Strongbox or Passwords) with Face ID.")
+                        Text("The passphrase you chose when creating the data file on the Mac. It's turned into the key once; only the key is kept, in this device's Keychain.")
+                    }
                 }
                 if let error { Text(error).foregroundStyle(.red) }
             }
