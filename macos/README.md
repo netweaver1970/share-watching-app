@@ -1,4 +1,4 @@
-# Share Watching for macOS
+# SharesWatch for macOS
 
 A native SwiftUI rewrite of the Share Watching App for macOS 14+, with a **pluggable data provider**:
 EODHD, a demo feed, any REST/JSON API you describe without code, your own program, or a Swift type.
@@ -7,8 +7,8 @@ EODHD, a demo feed, any REST/JSON API you describe without code, your own progra
 
 ```sh
 cd macos
-scripts/make-app.sh            # builds "build/Share Watching.app" (release, signed)
-open "build/Share Watching.app"
+scripts/make-app.sh            # builds "build/SharesWatch.app" (release, signed)
+open "build/SharesWatch.app"
 scripts/make-app.sh --install  # also copies it to /Applications
 swift test                     # core tests
 scripts/package-release.sh     # universal app, zipped for a release

@@ -95,7 +95,7 @@ public final class LoopbackRedirect: @unchecked Sendable {
             var params: [String: String] = [:]
             for q in comps?.queryItems ?? [] { params[q.name] = q.value ?? "" }
             let body = ours
-                ? "<html><body style=\"font-family:-apple-system;padding:2em\"><h2>Share Watching</h2><p>\(params["error"] == nil ? "Signed in. You can close this tab and go back to the app." : "The sign-in did not finish. Go back to the app and try again.")</p></body></html>"
+                ? "<html><body style=\"font-family:-apple-system;padding:2em\"><h2>SharesWatch</h2><p>\(params["error"] == nil ? "Signed in. You can close this tab and go back to the app." : "The sign-in did not finish. Go back to the app and try again.")</p></body></html>"
                 : "Not found"
             let response = "HTTP/1.1 \(ours ? "200 OK" : "404 Not Found")\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: \(body.utf8.count)\r\nConnection: close\r\n\r\n" + body
             c.send(content: Data(response.utf8), completion: .contentProcessed { _ in c.cancel() })

@@ -97,9 +97,11 @@ final class AppModel {
     private var refreshTask: Task<Void, Never>?
     private var saveTask: Task<Void, Never>?
 
-    init(store: AppDataStore = AppDataStore(), secrets: any SecretStore = CachingSecretStore(KeychainStore()), cache: BarCache = BarCache()) {
+    init(store: AppDataStore = AppDataStore(), secrets: (any SecretStore)? = nil, cache: BarCache = BarCache()) {
         self.store = store
-        self.secrets = secrets
+        // Change times beside the data, for full sync (newest key wins).
+        self.secrets = secrets ?? TrackingSecretStore(CachingSecretStore(KeychainStore()),
+                                                      timesFile: store.url.deletingLastPathComponent().appendingPathComponent("secret-times.json"))
         self.cache = cache
         store.backup()   // before this launch saves anything over the file
         EODHDPlanner.spentFile = store.url.deletingLastPathComponent().appendingPathComponent("eodhd-spent.json")
@@ -954,6 +956,16 @@ extension AppModel {
     func hasLLMKey(_ k: LLMKind) -> Bool {
         _ = secretsRevision
         return secrets.exists(account: k.keyAccount)
+    }
+
+    /// Keys that came in with full sync: providers are made again with them.
+    func secretsArrived() {
+        providers = [:]
+        secretsRevision += 1
+        Task {
+            await checkPlans()
+            await refreshQuotes(force: true)
+        }
     }
 
     func setLLMKey(_ value: String, for k: LLMKind) -> Bool {

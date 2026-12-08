@@ -20,7 +20,7 @@ struct ShareWatchingApp: App {
     @AppStorage("inspectorTab") private var inspectorTab = "context"
 
     var body: some Scene {
-        Window("Share Watching", id: "main") {
+        Window("SharesWatch", id: "main") {
             ContentView()
                 .environment(model)
                 .frame(minWidth: 900, minHeight: 560)
