@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 // Settings → Sync: one encrypted data file, kept in a folder a sync app shares between your
-// devices, like a KeePassXC database.
+// devices or on a WebDAV server, like a KeePassXC database.
 import AppKit
 import ShareWatchingCore
 import SwiftUI
@@ -9,7 +9,8 @@ import UniformTypeIdentifiers
 struct SyncSettings: View {
     @Environment(AppModel.self) private var model
     enum Ask: Identifiable {
-        case create(URL), open(URL), unlock, change
+        /// `password`: a WebDAV password typed in the setup sheet, stored once the file is set up.
+        case create(DataFileLocation, password: String?), open(DataFileLocation, password: String?), unlock, change
         var id: String {
             switch self {
             case .create: "create"
@@ -21,22 +22,34 @@ struct SyncSettings: View {
     }
     @State private var ask: Ask?
     @State private var confirmStop = false
+    @State private var showWebDAV = false
+    /// Asked for once the WebDAV sheet has closed (one sheet at a time).
+    @State private var afterWebDAV: Ask?
 
     var body: some View {
         let sync = model.sync
         Form {
             Section {
-                Text("Keep your data in one encrypted file in a folder that a sync app shares between your devices: Google Drive, OneDrive, Proton Drive, iCloud Drive, Dropbox or Syncthing. The file is encrypted with a passphrase you choose, so the service only stores something it can't read. Each device works on its own copy and merges the others' changes, as KeePassXC does with a password database.")
+                Text("Keep your data in one encrypted file in a folder that a sync app shares between your devices (Google Drive, OneDrive, Proton Drive, iCloud Drive, Dropbox or Syncthing) or on your own WebDAV server, such as Nextcloud. The file is encrypted with a passphrase you choose, so the service only stores something it can't read. Each device works on its own copy and merges the others' changes, as KeePassXC does with a password database.")
                     .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             }
-            if let url = sync.location {
+            if let location = sync.location {
                 Section("Data file") {
-                    LabeledContent("File") {
-                        HStack {
-                            Text(url.path).lineLimit(1).truncationMode(.middle).textSelection(.enabled)
-                            Button { NSWorkspace.shared.activateFileViewerSelecting([url]) } label: { Image(systemName: "folder") }
-                                .buttonStyle(.borderless).help("Show in Finder")
+                    switch location {
+                    case .folder(let url):
+                        LabeledContent("File") {
+                            HStack {
+                                Text(url.path).lineLimit(1).truncationMode(.middle).textSelection(.enabled)
+                                Button { NSWorkspace.shared.activateFileViewerSelecting([url]) } label: { Image(systemName: "folder") }
+                                    .buttonStyle(.borderless).help("Show in Finder")
+                            }
                         }
+                    case .webdav(let account):
+                        LabeledContent("WebDAV") {
+                            Text(account.fileURL.absoluteString.removingPercentEncoding ?? account.fileURL.absoluteString)
+                                .lineLimit(1).truncationMode(.middle).textSelection(.enabled)
+                        }
+                        LabeledContent("User") { Text(account.username).textSelection(.enabled) }
                     }
                     LabeledContent("Status") { status(sync.status) }
                     if !sync.conflicts.isEmpty {
@@ -57,12 +70,16 @@ struct SyncSettings: View {
             } else {
                 Section("Start") {
                     HStack {
-                        Button("Create a Data File…") { if let u = pickNew() { ask = .create(u) } }.buttonStyle(.borderedProminent)
+                        Button("Create a Data File…") { if let u = pickNew() { ask = .create(.folder(u), password: nil) } }.buttonStyle(.borderedProminent)
                         Text("from this Mac's data").foregroundStyle(.secondary)
                     }
                     HStack {
-                        Button("Open a Data File…") { if let u = pickExisting() { ask = .open(u) } }
+                        Button("Open a Data File…") { if let u = pickExisting() { ask = .open(.folder(u), password: nil) } }
                         Text("made on another device; this Mac's data is merged into it").foregroundStyle(.secondary)
+                    }
+                    HStack {
+                        Button("Use a WebDAV Server…") { showWebDAV = true }
+                        Text("Nextcloud, ownCloud, a NAS: creates the file there, or opens it").foregroundStyle(.secondary)
                     }
                 }
             }
@@ -77,10 +94,17 @@ struct SyncSettings: View {
         }
         .formStyle(.grouped)
         .sheet(item: $ask) { a in PassphraseSheet(ask: a) }
+        .sheet(isPresented: $showWebDAV, onDismiss: {
+            if let next = afterWebDAV { afterWebDAV = nil; ask = next }
+        }) {
+            WebDAVSheet { account, password, exists in
+                afterWebDAV = exists ? .open(.webdav(account), password: password) : .create(.webdav(account), password: password)
+            }
+        }
         .confirmationDialog("Stop syncing on this Mac?", isPresented: $confirmStop) {
             Button("Stop Syncing", role: .destructive) { sync.stop() }
         } message: {
-            Text("Your data stays on this Mac and the data file stays where it is; other devices keep using it. This Mac forgets the file's key.")
+            Text("Your data stays on this Mac and the data file stays where it is; other devices keep using it. This Mac forgets the file's key and any WebDAV password.")
         }
     }
 
@@ -177,14 +201,87 @@ struct PassphraseSheet: View {
         let p = pass
         do {
             switch ask {
-            case .create(let u): try await model.sync.create(at: u, passphrase: p)
-            case .open(let u): try await model.sync.open(u, passphrase: p)
+            case .create(let l, let pw): try await model.sync.create(at: l, password: pw, passphrase: p)
+            case .open(let l, let pw): try await model.sync.open(l, password: pw, passphrase: p)
             case .unlock: try await model.sync.unlock(passphrase: p)
             case .change: try await model.sync.changePassphrase(p)
             }
             dismiss()
         } catch {
             self.error = error.localizedDescription
+        }
+    }
+}
+
+/// The WebDAV server and account; checks them, then hands over to the passphrase sheet.
+struct WebDAVSheet: View {
+    @Environment(\.dismiss) private var dismiss
+    /// The account, its password (stored in the Keychain once the file is set up), and whether
+    /// the file is already there.
+    let ready: (WebDAVAccount, String, Bool) -> Void
+    @State private var server = ""
+    @State private var path = WebDAVAccount.defaultPath
+    @State private var username = ""
+    @State private var password = ""
+    @State private var busy = false
+    @State private var result: String?
+    @State private var error: String?
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Text("Use a WebDAV server").font(.headline)
+            Form {
+                TextField("Server", text: $server, prompt: Text("https://cloud.example.org/remote.php/dav/files/you/"))
+                TextField("File", text: $path)
+                TextField("Username", text: $username).textContentType(.username)
+                SecureField("Password", text: $password).textContentType(.password)
+            }
+            .disabled(busy)
+            Text("Nextcloud shows the address under Files › Settings › WebDAV; use an app password made for this. The password is kept in this Mac's Keychain.")
+                .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            Text("The data file is encrypted before it leaves this Mac. Only the WebDAV password travels as such, inside TLS (https): from macOS 26 that uses a hybrid post-quantum key exchange (X25519MLKEM768) when the server supports it too, else classical TLS.")
+                .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            if let result { Label(result, systemImage: "checkmark.circle").font(.caption).foregroundStyle(.green) }
+            if let error { Text(error).font(.caption).foregroundStyle(.red).fixedSize(horizontal: false, vertical: true) }
+            HStack {
+                Button("Test Connection") { Task { _ = await check() } }.disabled(incomplete || busy)
+                if busy { ProgressView().controlSize(.small) }
+                Spacer()
+                Button("Cancel") { dismiss() }.keyboardShortcut(.cancelAction)
+                Button("Continue") {
+                    Task {
+                        guard let (account, check) = await check() else { return }
+                        ready(account, password, check.fileExists)
+                        dismiss()
+                    }
+                }
+                .keyboardShortcut(.defaultAction).disabled(incomplete || busy)
+            }
+        }
+        .padding(20)
+        .frame(width: 520)
+        .onChange(of: [server, path, username, password]) { result = nil; error = nil }
+    }
+
+    var incomplete: Bool { server.trimmingCharacters(in: .whitespaces).isEmpty || username.isEmpty || password.isEmpty }
+
+    /// Signs in with what was typed (the password only in memory, not yet in the Keychain).
+    func check() async -> (WebDAVAccount, WebDAVCheck)? {
+        busy = true
+        defer { busy = false }
+        result = nil
+        error = nil
+        do {
+            let account = try WebDAVAccount(server: server, path: path, username: username)
+            let secrets = MemorySecretStore()
+            secrets.set(password, account: account.secretAccount)
+            let c = try await WebDAVTransport(account: account, secrets: secrets).testConnection()
+            result = c.fileExists ? "Connected. The data file is there: you'll open it with its passphrase."
+                                  : "Connected. There's no data file yet: you'll create it from this Mac's data."
+            return (account, c)
+        } catch {
+            self.error = error.localizedDescription
+            return nil
         }
     }
 }
