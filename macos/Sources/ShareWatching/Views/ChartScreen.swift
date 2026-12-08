@@ -426,7 +426,7 @@ struct ChartScreen: View {
                 Text(Fmt.price(q.price)).font(.title2).monospacedDigit()
                 if let c = q.change, let p = q.changePercent {
                     Text("\(c >= 0 ? "+" : "")\(Fmt.price(c))  \(Fmt.percent(p))")
-                        .foregroundStyle(Fmt.color(c)).monospacedDigit()
+                        .foregroundStyle(Fmt.color(c)).monospacedDigit().lineLimit(1).fixedSize()
                 }
                 if q.delayed { Text("delayed").font(.caption).foregroundStyle(.secondary) }
                 if let f = model.fxFactor(instrument.currency), f != 1 {
@@ -1291,7 +1291,7 @@ struct OHLCBlock: View {
     let last: Bool
 
     var body: some View {
-        Grid(alignment: .leading, horizontalSpacing: 6, verticalSpacing: 1) {
+        Grid(alignment: .leading, horizontalSpacing: 0, verticalSpacing: 1) {
             GridRow {
                 Text(date)
                 cell("O", bar.open)
@@ -1308,10 +1308,12 @@ struct OHLCBlock: View {
         .help(last ? "The latest bar; hover over the chart for another" : "The bar under the pointer")
     }
 
+    /// A letter and its value, apart from the pair before it.
     func cell(_ label: String, _ v: Double) -> some View {
-        HStack(spacing: 3) {
-            Text(label).foregroundStyle(.tertiary)
-            Text(Fmt.price(v)).frame(minWidth: 62, alignment: .trailing)
+        HStack(spacing: 4) {
+            Text(label).fontWeight(.semibold)
+            Text(Fmt.price(v)).foregroundStyle(.primary).frame(minWidth: 56, alignment: .trailing)
         }
+        .padding(.leading, 14)
     }
 }
