@@ -1,0 +1,8 @@
+// The app's sign-in registrations with Google and Microsoft (their client IDs). Public-client
+// IDs, but kept out of git: put them in SignIn.local.xcconfig next to this file (git-ignored):
+//   SW_GOOGLE_CLIENT_ID = 123-abc.apps.googleusercontent.com
+//   SW_MICROSOFT_CLIENT_ID = 00000000-0000-0000-0000-000000000000
+// Without it the build works, and the app says sign-in isn't set up.
+SW_GOOGLE_CLIENT_ID =
+SW_MICROSOFT_CLIENT_ID =
+#include? "SignIn.local.xcconfig"

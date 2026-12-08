@@ -22,3 +22,6 @@ logs/
 *.pem
 *.key
 secrets*.json
+
+# Sign-in client IDs (see ios/SignIn.xcconfig)
+ios/SignIn.local.xcconfig

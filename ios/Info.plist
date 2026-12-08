@@ -3,9 +3,9 @@
 <plist version="1.0">
 <dict>
 	<key>SWGoogleClientID</key>
-	<string></string>
+	<string>$(SW_GOOGLE_CLIENT_ID)</string>
 	<key>SWMicrosoftClientID</key>
-	<string></string>
+	<string>$(SW_MICROSOFT_CLIENT_ID)</string>
 	<key>UTImportedTypeDeclarations</key>
 	<array>
 		<dict>
