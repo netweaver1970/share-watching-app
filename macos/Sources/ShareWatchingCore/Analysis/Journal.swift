@@ -78,3 +78,39 @@ public enum JournalStats {
         return (entries.count, entries.filter { $0.reviewed != nil }.count, entries.filter { $0.due(at: now) }.count, higher, priced)
     }
 }
+
+// Journal changes shared by the Mac and the iPhone app.
+extension AppData {
+    /// Adds a new entry (newest first) or replaces the one with the same id.
+    public mutating func saveJournal(_ e: JournalEntry) {
+        if let i = journal.firstIndex(where: { $0.id == e.id }) { journal[i] = e } else { journal.insert(e, at: 0) }
+    }
+
+    public mutating func deleteJournal(_ id: UUID) {
+        journal.removeAll { $0.id == id }
+    }
+
+    /// The look back: what you think now, written today. An empty text changes nothing.
+    public mutating func reviewJournal(_ id: UUID, lookingBack text: String, at date: Date = .now) {
+        let t = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !t.isEmpty, let i = journal.firstIndex(where: { $0.id == id }) else { return }
+        journal[i].reviewed = date
+        journal[i].lookingBack = t
+    }
+
+    /// "Later": ask again in a month (from today).
+    public mutating func postponeJournal(_ id: UUID, months: Int = 1, from date: Date = .now) {
+        guard let i = journal.firstIndex(where: { $0.id == id }) else { return }
+        journal[i].reviewDate = JournalEntry.reviewDate(months: months, from: date)
+    }
+}
+
+extension JournalEntry {
+    /// Points the entry at another instrument (or none), with that instrument's price now.
+    public mutating func setInstrument(_ inst: Instrument?, price: Double?) {
+        instrumentID = inst?.id
+        symbol = inst?.symbol ?? ""
+        name = inst?.name ?? ""
+        self.price = price
+    }
+}

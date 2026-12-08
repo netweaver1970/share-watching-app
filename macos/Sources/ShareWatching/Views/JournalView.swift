@@ -106,7 +106,7 @@ private struct EntryCard: View {
         .background(.quaternary.opacity(0.5), in: RoundedRectangle(cornerRadius: 8))
         .contextMenu {
             Button("Edit…", action: edit)
-            Button("Delete", role: .destructive) { model.data.journal.removeAll { $0.id == entry.id } }
+            Button("Delete", role: .destructive) { model.data.deleteJournal(entry.id) }
         }
         .onTapGesture(count: 2, perform: edit)
     }
@@ -127,16 +127,9 @@ private struct EntryCard: View {
         }
     }
 
-    func review(_ text: String) {
-        guard let i = model.data.journal.firstIndex(where: { $0.id == entry.id }) else { return }
-        model.data.journal[i].reviewed = .now
-        model.data.journal[i].lookingBack = text.trimmingCharacters(in: .whitespacesAndNewlines)
-    }
+    func review(_ text: String) { model.data.reviewJournal(entry.id, lookingBack: text) }
 
-    func postpone() {
-        guard let i = model.data.journal.firstIndex(where: { $0.id == entry.id }) else { return }
-        model.data.journal[i].reviewDate = JournalEntry.reviewDate(months: 1)
-    }
+    func postpone() { model.data.postponeJournal(entry.id) }
 }
 
 struct JournalEditor: View {
@@ -181,18 +174,13 @@ struct JournalEditor: View {
     func save() {
         if (entry.instrumentID ?? "") != instrumentID {
             let inst = model.knownInstruments.first { $0.id == instrumentID }
-            entry.instrumentID = inst?.id
-            entry.symbol = inst?.symbol ?? ""
-            entry.name = inst?.name ?? ""
-            entry.price = inst.flatMap { model.quotes[$0.id]?.price }
+            entry.setInstrument(inst, price: inst.flatMap { model.quotes[$0.id]?.price })
         }
         if isNew {
             if entry.price == nil, let id = entry.instrumentID { entry.price = model.quotes[id]?.price }
             entry.reviewDate = JournalEntry.reviewDate(months: months, from: entry.date)
-            model.data.journal.insert(entry, at: 0)
-        } else if let i = model.data.journal.firstIndex(where: { $0.id == entry.id }) {
-            model.data.journal[i] = entry
         }
+        model.data.saveJournal(entry)
         dismiss()
     }
 }
