@@ -116,6 +116,12 @@ struct ChartScreen: View {
     @State private var scrollX = 0
     @State private var visible = 150
     @State private var zoomBase: Int?
+    /// Back and forward through the places the chart showed (interval, style, dates).
+    @State private var history = ChartHistory()
+    /// The dates to show once the bars of a new interval or style are in.
+    @State private var pendingRange: DateInterval?
+    /// A past decline picked in Context: drawn as a band (peak → trough → recovery).
+    @State private var focusDecline: Drawdown?
     @State private var paneWidth: CGFloat = 800
     @State private var priceHeight: CGFloat = 400
     /// Drawing being placed: the tool and the points clicked so far.
@@ -203,7 +209,7 @@ struct ChartScreen: View {
                 } else if inspectorTab == "triggers" {
                     TriggerBuilder(instrument: instrument, chart: chart, bars: computed.base, outputs: computed.allOutputs, interval: settings.interval)
                 } else {
-                    ContextPanel(instrument: instrument)
+                    ContextPanel(instrument: instrument, onDecline: { focus($0) })
                 }
             }
             .inspectorColumnWidth(min: 280, ideal: 320, max: 440)
@@ -221,8 +227,17 @@ struct ChartScreen: View {
                 visible = new.style.timeless ? max(n, 20) : min(150, max(n, 20))
                 scrollX = max(0, n - visible)
             }
+            if old.interval == new.interval, let r = pendingRange {
+                pendingRange = nil
+                showDates(r)
+            }
         }
-        .onChange(of: instrument.id, initial: true) { undoBase = UndoBase(model.data, instrument.id) }
+        .onChange(of: instrument.id, initial: true) {
+            undoBase = UndoBase(model.data, instrument.id)
+            history = ChartHistory()
+            pendingRange = nil
+            focusDecline = nil
+        }
         .onChange(of: DrawingState(drawings: drawings, layers: model.data.drawingLayers[instrument.id])) { old, new in
             guard old != new, let um = undoManager else { return }
             let id = instrument.id
@@ -288,7 +303,12 @@ struct ChartScreen: View {
             let b = try await model.bars(for: instrument, interval: settings.interval)
             raw = b
             computed = Computed(raw: b, settings: settings, external: indexBars)
-            scrollX = max(0, b.count - visible)
+            if let r = pendingRange {
+                pendingRange = nil
+                showDates(r)
+            } else {
+                scrollX = max(0, b.count - visible)
+            }
             model.recordTriggers(computed.triggers, bars: computed.base, settings: settings, instrument: instrument)
         } catch is CancellationError {
         } catch {
@@ -328,6 +348,67 @@ struct ChartScreen: View {
         scrollX = max(0, bars.count - visible)
     }
 
+    // MARK: navigation
+
+    /// Where the chart is looking now.
+    var place: ChartPlace? {
+        let bars = computed.bars, r = domainRange
+        guard !bars.isEmpty, !r.isEmpty, !settings.style.timeless else { return nil }
+        return ChartPlace(interval: settings.interval, style: settings.style, from: bars[r.lowerBound].time, to: bars[r.upperBound - 1].time)
+    }
+
+    /// Does `change` as a new step that Back undoes.
+    func navigate(_ change: () -> Void) {
+        if let p = place { history.leave(p) }
+        change()
+    }
+
+    func go(_ p: ChartPlace) {
+        let r = DateInterval(start: p.from, end: max(p.from, p.to))
+        if p.interval != settings.interval || p.style != settings.style {
+            pendingRange = r
+            if p.style != settings.style { chart.wrappedValue.style = p.style }
+            if p.interval != settings.interval { chart.wrappedValue.interval = p.interval }
+        } else {
+            showDates(r)
+        }
+    }
+
+    func goBack() { if let to = history.goBack(from: place) { go(to) } }
+    func goForward() { if let to = history.goForward(from: place) { go(to) } }
+
+    func describe(_ p: ChartPlace?) -> String {
+        guard let p else { return "" }
+        let f: Date.FormatStyle = p.interval.isIntraday ? .dateTime.day().month(.abbreviated).hour().minute() : .dateTime.day().month(.abbreviated).year()
+        return "\(p.interval.rawValue), \(p.from.formatted(f)) – \(p.to.formatted(f))"
+    }
+
+    /// Shows the bars between two dates.
+    func showDates(_ r: DateInterval) {
+        guard let w = ChartFocus.window(computed.bars.map(\.time), from: r.start, to: r.end) else { return }
+        visible = w.visible
+        scrollX = w.scroll
+    }
+
+    /// A past decline: the finest interval that holds it, zoomed to the drop and the recovery.
+    func focus(_ d: Drawdown) {
+        let period = ChartFocus.padded(d.peakDate, d.recoveryDate ?? computed.bars.last?.time ?? .now)
+        let locked = model.lockedIntervals(for: instrument)
+        let available = model.supportedIntervals(for: instrument).filter { !locked.contains($0) }
+        guard let iv = ChartFocus.interval(for: period, now: .now, available: available) else { return }
+        navigate {
+            focusDecline = d
+            let style = settings.style.timeless ? ChartStyle.candles : settings.style
+            if iv != settings.interval || style != settings.style {
+                pendingRange = period
+                if style != settings.style { chart.wrappedValue.style = style }
+                if iv != settings.interval { chart.wrappedValue.interval = iv }
+            } else {
+                showDates(period)
+            }
+        }
+    }
+
     func setVisible(_ n: Int) {
         let count = computed.bars.count
         let right = scrollX + visible
@@ -356,12 +437,7 @@ struct ChartScreen: View {
             Spacer()
             if let i = hover ?? (computed.bars.isEmpty ? nil : computed.bars.count - 1), computed.bars.indices.contains(i) {
                 let b = computed.bars[i]
-                Group {
-                    Text(dateLabel(b.time))
-                    Text("O \(Fmt.price(b.open))  H \(Fmt.price(b.high))  L \(Fmt.price(b.low))  C \(Fmt.price(b.close))")
-                    if let v = b.volume { Text("V \(v.formatted(.number.notation(.compactName)))") }
-                }
-                .font(.callout.monospacedDigit()).foregroundStyle(.secondary)
+                OHLCBlock(bar: b, date: dateLabel(b.time), last: hover == nil)
             }
             // Where the chart's prices come from: the instrument's price route, else its own provider.
             let source = model.priceSource(instrument).providerID
@@ -376,11 +452,28 @@ struct ChartScreen: View {
 
     @ToolbarContentBuilder var toolbar: some ToolbarContent {
         @Bindable var model = model
+        ToolbarItemGroup(placement: .navigation) {
+            ControlGroup {
+                Button { goBack() } label: { Label("Back", systemImage: "chevron.left") }
+                    .disabled(history.back.isEmpty)
+                    .keyboardShortcut("[", modifiers: .command)
+                    .help(history.back.last.map { "Back to " + describe($0) + " (⌘[)" } ?? "Back (⌘[): goes to the interval, style and dates shown before")
+                Button { goForward() } label: { Label("Forward", systemImage: "chevron.right") }
+                    .disabled(history.forward.isEmpty)
+                    .keyboardShortcut("]", modifiers: .command)
+                    .help(history.forward.last.map { "Forward to " + describe($0) + " (⌘])" } ?? "Forward (⌘])")
+            }
+        }
         ToolbarItemGroup {
             let locked = model.lockedIntervals(for: instrument)
             let shown = Set(model.supportedIntervals(for: instrument)).union(locked)
             Picker("Interval", selection: Binding(get: { settings.interval },
-                                                  set: { if !locked.contains($0) { chart.wrappedValue.interval = $0 } })) {
+                                                  set: { iv in
+                                                      guard !locked.contains(iv), iv != settings.interval else { return }
+                                                      // The same dates in the new interval (the latest bars on Renko and Kagi).
+                                                      navigate { pendingRange = place.map { DateInterval(start: $0.from, end: $0.to) } }
+                                                      chart.wrappedValue.interval = iv
+                                                  })) {
                 ForEach(BarInterval.allCases.filter { shown.contains($0) }) { iv in
                     if locked.contains(iv) {
                         Label(iv.rawValue, systemImage: "lock.fill").labelStyle(.titleAndIcon).tag(iv).disabled(true)
@@ -393,7 +486,10 @@ struct ChartScreen: View {
             .help(locked.isEmpty ? "Intervals the provider does not serve are built from finer bars"
                   : (model.intradayLockNote(instrument) ?? "") + " Intraday intervals are greyed out.")
 
-            Picker("Style", selection: chart.style) {
+            Picker("Style", selection: Binding(get: { settings.style }, set: { st in
+                guard st != settings.style else { return }
+                navigate { chart.wrappedValue.style = st }
+            })) {
                 ForEach(ChartStyle.allCases) { Text($0.rawValue).tag($0) }
             }
             .frame(width: 130)
@@ -471,12 +567,12 @@ struct ChartScreen: View {
                 .help("Trend lines, levels, rectangles and Fibonacci retracements, kept per symbol")
 
             Menu {
-                ForEach(ChartRange.allCases) { r in Button(r.rawValue) { show(r) } }
+                ForEach(ChartRange.allCases) { r in Button(r.rawValue) { navigate { show(r) } } }
             } label: { Label("Range", systemImage: "calendar") }
                 .help("Show the last 3 months … all history")
 
-            Button { setVisible(visible * 2 / 3) } label: { Label("Zoom In", systemImage: "plus.magnifyingglass") }
-            Button { setVisible(visible * 3 / 2) } label: { Label("Zoom Out", systemImage: "minus.magnifyingglass") }
+            Button { navigate { setVisible(visible * 2 / 3) } } label: { Label("Zoom In", systemImage: "plus.magnifyingglass") }
+            Button { navigate { setVisible(visible * 3 / 2) } } label: { Label("Zoom Out", systemImage: "minus.magnifyingglass") }
             Button { Task { await load() } } label: { Label("Reload", systemImage: "arrow.clockwise") }
             Button { model.costSheetFor = instrument } label: { Label("Order costs", systemImage: "eurosign.circle") }
                 .help("What buying or selling this costs at each broker, with taxes")
@@ -544,6 +640,7 @@ struct ChartScreen: View {
             ForEach(Array(domainRangeExtended), id: \.self) { i in
                 barMarks(i)
             }
+            if let d = focusDecline { declineBands(d) }
             ForEach(computed.triggers.filter(\.rule.background), id: \.rule.id) { t in triggerBands(t) }
             ForEach(computed.fills.filter { $0.pane == nil }) { f in fillMarks(f) }
             ForEach(computed.overlays.filter { $0.spec.kind == .volumeProfile }) { o in volumeProfile(o.spec) }
@@ -563,6 +660,26 @@ struct ChartScreen: View {
         .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { priceHeight = $0 }
         .overlay(alignment: .topLeading) { legend(computed.overlays) }
         .modifier(SharedX(model: self, drawing: true))
+    }
+
+    /// The bar at or after a date (the last one when it is later than all).
+    func barIndex(_ d: Date) -> Int? {
+        let bars = computed.bars
+        guard !bars.isEmpty else { return nil }
+        return bars.firstIndex { $0.time >= d } ?? bars.count - 1
+    }
+
+    /// The picked decline: red from the peak to the trough, green from there to the recovery.
+    @ChartContentBuilder
+    func declineBands(_ d: Drawdown) -> some ChartContent {
+        if let a = barIndex(d.peakDate), let b = barIndex(d.troughDate) {
+            RectangleMark(xStart: .value("Bar", Double(a) - 0.5), xEnd: .value("Bar", Double(b) + 0.5))
+                .foregroundStyle(Color.red.opacity(0.08))
+            if let c = d.recoveryDate.flatMap(barIndex), c > b {
+                RectangleMark(xStart: .value("Bar", Double(b) + 0.5), xEnd: .value("Bar", Double(c) + 0.5))
+                    .foregroundStyle(Color.green.opacity(0.08))
+            }
+        }
     }
 
     @ChartContentBuilder
@@ -1162,5 +1279,39 @@ struct SetupDialogs: ViewModifier {
                     deleting = nil
                 }
             } message: { Text("Charts that use it keep their indicators; only the saved setup goes.") }
+    }
+}
+
+/// The bar under the pointer (or the last one) in the header, always the same shape: the date
+/// and volume, then open and high above low and close, each value in a column of its own width.
+struct OHLCBlock: View {
+    let bar: Bar
+    let date: String
+    /// No bar hovered: this is the latest bar.
+    let last: Bool
+
+    var body: some View {
+        Grid(alignment: .leading, horizontalSpacing: 6, verticalSpacing: 1) {
+            GridRow {
+                Text(date)
+                cell("O", bar.open)
+                cell("H", bar.high)
+            }
+            GridRow {
+                Text(bar.volume.map { "V " + $0.formatted(.number.notation(.compactName)) } ?? (last ? "last bar" : ""))
+                cell("L", bar.low)
+                cell("C", bar.close)
+            }
+        }
+        .font(.callout.monospacedDigit()).foregroundStyle(.secondary)
+        .lineLimit(1).fixedSize()
+        .help(last ? "The latest bar; hover over the chart for another" : "The bar under the pointer")
+    }
+
+    func cell(_ label: String, _ v: Double) -> some View {
+        HStack(spacing: 3) {
+            Text(label).foregroundStyle(.tertiary)
+            Text(Fmt.price(v)).frame(minWidth: 62, alignment: .trailing)
+        }
     }
 }

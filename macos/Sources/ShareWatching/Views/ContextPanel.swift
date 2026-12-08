@@ -7,6 +7,9 @@ import SwiftUI
 struct ContextPanel: View {
     @Environment(AppModel.self) private var model
     let instrument: Instrument
+    /// A past decline was clicked: the chart shows it.
+    var onDecline: ((Drawdown) -> Void)?
+    @State private var picked: Date?
     @State private var bars: [Bar] = []
     @State private var error: String?
     @State private var threshold = 10.0
@@ -66,6 +69,7 @@ struct ContextPanel: View {
                 }
                 .labelsHidden().frame(width: 80)
             }
+            Text("Click one to see it on the chart.").font(.caption).foregroundStyle(.secondary)
             Text("History from \(c.historyStart.formatted(date: .abbreviated, time: .omitted)) — your data provider decides how far back.")
                 .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             if c.drawdowns.isEmpty {
@@ -82,6 +86,11 @@ struct ContextPanel: View {
                         .font(.caption).foregroundStyle(.secondary)
                 }
                 .monospacedDigit()
+                .padding(.vertical, 3).padding(.horizontal, 5)
+                .background(picked == d.id ? Color.accentColor.opacity(0.15) : .clear, in: RoundedRectangle(cornerRadius: 5))
+                .contentShape(Rectangle())
+                .onTapGesture { picked = d.id; onDecline?(d) }
+                .help("Show this decline and its recovery on the chart, in the finest interval that holds it (Back returns)")
             }
         }
     }
