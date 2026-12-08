@@ -160,3 +160,32 @@ final class MemorySecrets: SecretStore, @unchecked Sendable {
         await #expect(throws: DataFileSyncError.changedMeanwhile) { _ = try await t.write(Data("c".utf8), expecting: v1) }
     }
 }
+
+@Suite struct PassphraseChangeTests {
+    @Test func otherDevicesNeedTheNewPassphraseAndLoseNothing() async throws {
+        let dir = { () -> URL in
+            let u = FileManager.default.temporaryDirectory.appendingPathComponent("swsync-\(UUID().uuidString)")
+            try? FileManager.default.createDirectory(at: u, withIntermediateDirectories: true); return u
+        }
+        let shared = dir().appendingPathComponent("d.swdata")
+        let a = DataFileSync(transport: FolderTransport(url: shared), keys: DataFileKeyStore(secrets: MemorySecrets()), folder: dir())
+        let b = DataFileSync(transport: FolderTransport(url: shared), keys: DataFileKeyStore(secrets: MemorySecrets()), folder: dir())
+        var d = AppData.initial
+        d.journal = [JournalEntry(kind: .note, instrument: nil, price: nil, why: "one")]
+        let enc = { (x: AppData) in try! JSONEncoder.app.encode(x) }
+        try await a.create(from: enc(d), passphrase: "old pass")
+        try await b.unlock(passphrase: "old pass")
+        _ = try await b.sync(local: enc(AppData.initial))
+        try await a.changePassphrase(to: "new pass")
+        _ = try await a.sync(local: enc(d))
+        await #expect(throws: DataFileSyncError.self) { _ = try await b.sync(local: enc(d)) }
+        await #expect(throws: DataFileError.wrongPassphrase) { try await b.unlock(passphrase: "old pass") }
+        try await b.unlock(passphrase: "new pass")
+        let out = try await b.sync(local: enc(d))
+        #expect(out.conflicts.isEmpty)
+        let file = try #require(try await FolderTransport(url: shared).read())
+        let key = EncryptedDataFile.key(passphrase: "new pass", header: try EncryptedDataFile.header(of: file.data))
+        let back = try JSONDecoder.app.decode(AppData.self, from: EncryptedDataFile.open(file.data, key: key))
+        #expect(back.journal.map(\.why) == ["one"])
+    }
+}

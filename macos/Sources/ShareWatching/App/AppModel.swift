@@ -91,6 +91,8 @@ final class AppModel {
     let secrets: any SecretStore
     let cache: BarCache
     private let store: AppDataStore
+    /// Settings → Sync: the encrypted data file shared with other devices.
+    let sync: DataSyncController
     private var providers: [String: any MarketDataProvider] = [:]
     private var refreshTask: Task<Void, Never>?
     private var saveTask: Task<Void, Never>?
@@ -102,6 +104,7 @@ final class AppModel {
         store.backup()   // before this launch saves anything over the file
         EODHDPlanner.spentFile = store.url.deletingLastPathComponent().appendingPathComponent("eodhd-spent.json")
         self.data = store.load()
+        self.sync = DataSyncController(folder: store.url.deletingLastPathComponent())
         // Settings from before the indicator builder: convert once, so the specs keep stable ids.
         if data.chart.indicators == nil { data.chart.indicators = data.chart.specs }
         // Connections from before every connection named its bank: the bank of their kind's presets.
@@ -114,6 +117,8 @@ final class AppModel {
         watchOrders()
         AppDelegate.keepRunning = needsBackground
         if !data.alerts.isEmpty || planReminders { Notifier.shared.requestAuthorization() }
+        sync.model = self
+        sync.syncSoon(after: 1)
     }
 
     // MARK: persistence
@@ -124,6 +129,7 @@ final class AppModel {
             try? await Task.sleep(for: .milliseconds(400))
             guard let self, !Task.isCancelled else { return }
             try? self.store.save(self.data)
+            self.sync.syncSoon()
         }
     }
 

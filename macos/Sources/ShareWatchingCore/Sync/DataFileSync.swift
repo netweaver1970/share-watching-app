@@ -104,10 +104,10 @@ public final class DataFileSync: @unchecked Sendable {
         state = s
     }
 
-    /// Changes the passphrase (on this device; other devices ask for the new one).
-    public func changePassphrase(to passphrase: String, local: Data) async throws {
-        _ = try await sync(local: local)
-        guard let file = try await transport.read() else { return }
+    /// Changes the passphrase (on this device; other devices ask for the new one). Sync first:
+    /// the file's content is kept as it is, only encrypted anew.
+    public func changePassphrase(to passphrase: String) async throws {
+        guard let file = try await transport.read() else { throw DataFileSyncError.unreadable("there is no data file there") }
         let old = try EncryptedDataFile.header(of: file.data)
         guard let oldKey = keys.key(for: old.fileID) else { throw DataFileSyncError.needsPassphrase(old) }
         let plain = try EncryptedDataFile.open(file.data, key: oldKey)
