@@ -24,7 +24,7 @@ public enum DataFileError: Error, Equatable, LocalizedError {
 
     public var errorDescription: String? {
         switch self {
-        case .notADataFile: "This is not a Share Watching data file."
+        case .notADataFile: "This is not a SharesWatch data file."
         case .unsupportedVersion(let v): "This data file was written by a newer version (format \(v)). Update the app."
         case .wrongPassphrase: "The passphrase is not right for this data file."
         case .damaged: "The data file is damaged."

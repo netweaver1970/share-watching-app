@@ -56,7 +56,7 @@ public struct KeychainStore: SecretStore {
         var q = base(account)
         q[kSecValueData as String] = data
         q[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlock
-        q[kSecAttrLabel as String] = "Share Watching API key"
+        q[kSecAttrLabel as String] = "SharesWatch API key"
         return SecItemAdd(q as CFDictionary, nil) == errSecSuccess
     }
 }

@@ -17,11 +17,11 @@ import Foundation
 public struct WebDAVAccount: Codable, Sendable, Equatable, Hashable {
     /// The WebDAV root, e.g. https://cloud.example.org/remote.php/dav/files/me/
     public var server: URL
-    /// The file below `server`, e.g. "Share Watching.swdata" or "Apps/Share Watching.swdata".
+    /// The file below `server`, e.g. "SharesWatch.swdata" or "Apps/SharesWatch.swdata".
     public var path: String
     public var username: String
 
-    public static let defaultPath = "Share Watching.swdata"
+    public static let defaultPath = "SharesWatch.swdata"
     /// The Keychain service WebDAV passwords are kept under.
     public static let keychainService = "com.sharewatching.webdav"
 

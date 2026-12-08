@@ -258,7 +258,7 @@ struct MenuBarContent: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
-            Text("Share Watching").font(.headline)
+            Text("SharesWatch").font(.headline)
             Text("\(model.data.alerts.filter(\.enabled).count) alerts on").font(.caption).foregroundStyle(.secondary)
             if model.planDue {
                 Button("Monthly plan: buy day today") {
@@ -279,7 +279,7 @@ struct MenuBarContent: View {
             }
             Divider()
             HStack {
-                Button("Open Share Watching") {
+                Button("Open SharesWatch") {
                     openWindow(id: "main")
                     NSApp.activate(ignoringOtherApps: true)
                 }

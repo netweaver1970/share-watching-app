@@ -158,7 +158,7 @@ final class StubProtocol: URLProtocol, @unchecked Sendable {
         let v2 = try await t.write(Data("two".utf8), expecting: v1)
         let r2 = try #require(try await t.read())
         #expect(r2.data == Data("two".utf8) && r2.version == v2 && v2 != v1)
-        #expect(dav.log.contains("PUT /dav/Share Watching.swdata"))
+        #expect(dav.log.contains("PUT /dav/SharesWatch.swdata"))
     }
 
     @Test func preconditionFailedIsChangedMeanwhile() async throws {
@@ -189,7 +189,7 @@ final class StubProtocol: URLProtocol, @unchecked Sendable {
         #expect(v2 != v1)
         await #expect(throws: DataFileSyncError.changedMeanwhile) { _ = try await t.write(Data("x".utf8), expecting: v1) }
         // The check is a PROPFIND before the PUT; the refused write sent no PUT.
-        #expect(dav.log.last == "PROPFIND /dav/Share Watching.swdata")
+        #expect(dav.log.last == "PROPFIND /dav/SharesWatch.swdata")
     }
 
     @Test func missingFoldersAreMade() async throws {
@@ -264,7 +264,9 @@ final class StubProtocol: URLProtocol, @unchecked Sendable {
         _ = try WebDAVAccount(server: "http://127.0.0.1:8080/", path: "", username: "a")
         let a = try WebDAVAccount(server: "cloud.example.org/remote.php/dav/files/a", path: " ", username: "a")
         #expect(a.server.scheme == "https" && a.path == WebDAVAccount.defaultPath)
-        #expect(a.fileURL.absoluteString == "https://cloud.example.org/remote.php/dav/files/a/Share%20Watching.swdata")
+        #expect(a.fileURL.absoluteString == "https://cloud.example.org/remote.php/dav/files/a/SharesWatch.swdata")
+        let spaced = try WebDAVAccount(server: "cloud.example.org/dav", path: "My Data/Shares Watch.swdata", username: "a")
+        #expect(spaced.fileURL.absoluteString == "https://cloud.example.org/dav/My%20Data/Shares%20Watch.swdata")
         let b = try WebDAVAccount(server: "https://cloud.example.org/remote.php/dav/files/a/", path: "x.swdata", username: "b")
         #expect(a.secretAccount != b.secretAccount)
         #expect(a.secretAccount == "a@cloud.example.org/remote.php/dav/files/a/")
