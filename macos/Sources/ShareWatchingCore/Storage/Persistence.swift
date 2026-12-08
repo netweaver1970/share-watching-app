@@ -131,6 +131,8 @@ public struct AppData: Codable, Sendable {
     public var assetMix: [String: AssetMix] = [:]
     /// What the data provider said each fund holds, by Instrument.id.
     public var fundAllocations: [String: FundAllocation] = [:]
+    /// The holdings files read in for each fund (from the issuer's page), by Instrument.id.
+    public var fundHoldings: [String: FundHoldings] = [:]
     /// Instruments whose prices come from another source than the one they were added with
     /// (e.g. Saxo for a fund added from EODHD), by Instrument.id.
     public var priceRoutes: [String: PriceRoute] = [:]
@@ -224,6 +226,7 @@ extension AppData {
         assetMix = (try? c.decodeIfPresent([String: Lossy<AssetMix>].self, forKey: .assetMix))?.compactMapValues(\.value) ?? [:]
         priceRoutes = (try? c.decodeIfPresent([String: Lossy<PriceRoute>].self, forKey: .priceRoutes))?.compactMapValues(\.value) ?? [:]
         fundAllocations = (try? c.decodeIfPresent([String: Lossy<FundAllocation>].self, forKey: .fundAllocations))?.compactMapValues(\.value) ?? [:]
+        fundHoldings = (try? c.decodeIfPresent([String: Lossy<FundHoldings>].self, forKey: .fundHoldings))?.compactMapValues(\.value) ?? [:]
     }
 
     /// The chart setup a symbol is shown with: its own, or the general one.

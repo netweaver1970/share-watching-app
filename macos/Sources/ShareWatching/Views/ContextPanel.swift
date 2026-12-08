@@ -28,6 +28,8 @@ struct ContextPanel: View {
                     now(c)
                     Divider()
                     history(c)
+                    Divider()
+                    OddsSection(instrument: instrument, bars: bars)
                 } else {
                     ProgressView().frame(maxWidth: .infinity)
                 }

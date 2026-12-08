@@ -17,6 +17,8 @@ struct PlanView: View {
                     setup
                     mix
                     thisMonth(plan)
+                    Divider()
+                    RhythmSection(monthly: plan.monthly)
                     history(plan)
                 } else {
                     intro

@@ -25,12 +25,15 @@ struct PortfolioView: View {
                     Text("Positions").tag("positions")
                     Text("Allocation").tag("allocation")
                     Text("Asset Mix & Risk").tag("risk")
+                    Text("X-ray").tag("xray")
                 }
                 .pickerStyle(.segmented).labelsHidden().fixedSize()
                 if pane == "allocation" {
                     AllocationView()
                 } else if pane == "risk" {
                     RiskView()
+                } else if pane == "xray" {
+                    XRayView()
                 } else {
                     positionsTable(positions.filter { $0.quantity > 0 || $0.realised != 0 })
                 }
