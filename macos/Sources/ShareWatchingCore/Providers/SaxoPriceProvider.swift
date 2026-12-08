@@ -66,12 +66,47 @@ public actor SaxoPriceProvider: MarketDataProvider {
         return found.map(\.0)
     }
 
+    /// Saxo's whole list of one asset type (StockIndex, CfdOnIndex), asked once.
+    private var indexLists: [String: [(Instrument, SaxoKey)]] = [:]
+
+    func indexList(_ assetType: String) async throws -> [(Instrument, SaxoKey)] {
+        if let l = indexLists[assetType] { return l }
+        var rows: [[String: Any]] = []
+        while rows.count < 5_000 {
+            let page = Self.rows(try await call("/ref/v1/instruments", ["AssetTypes": assetType, "$top": "1000", "$skip": String(rows.count)]))
+            rows += page
+            if page.count < 1_000 { break }
+        }
+        let l = Self.instruments(rows, providerID: id)
+        indexLists[assetType] = l
+        return l
+    }
+
     /// An index at Saxo by one of its names, as `assetType` (StockIndex, or CfdOnIndex for a CFD
-    /// that follows it): its symbol ("uic:Type"), nil when not found.
+    /// that follows it): its symbol ("uic:Type"), nil when not found. Saxo's whole list of that
+    /// type first (its keyword search misses some names), then a search by each name.
     public func findIndex(_ names: [String], assetType: String) async throws -> String? {
-        for name in names where !name.isEmpty {
+        let names = names.filter { !$0.isEmpty }
+        if let all = try? await indexList(assetType), let k = Self.pickIndex(all, names: names) { return k.symbol }
+        for name in names {
             let rows = try await Self.rows(call("/ref/v1/instruments", ["Keywords": name, "AssetTypes": assetType]))
             if let k = Self.bestIndex(Self.instruments(rows, providerID: id), name: name) { return k.symbol }
+        }
+        return nil
+    }
+
+    static func norm(_ x: String) -> String { x.lowercased().filter { $0.isLetter || $0.isNumber } }
+    /// Saxo's symbol without its market suffix: "UK100.I" → "uk100".
+    static func normSymbol(_ x: String) -> String { norm(String(x.split(separator: ".").first ?? "")) }
+
+    /// In a whole list: the one whose description or symbol is one of the names, else the shortest
+    /// that starts with one (never one that merely contains it: "DAX" is in "TecDAX" and "MDAX").
+    static func pickIndex(_ found: [(Instrument, SaxoKey)], names: [String]) -> SaxoKey? {
+        let ns = names.map(norm).filter { !$0.isEmpty }
+        let cands = found.map { (name: norm($0.0.name), symbol: normSymbol($0.0.symbol), key: $0.1) }
+        for n in ns { if let c = cands.first(where: { $0.name == n || $0.symbol == n }) { return c.key } }
+        for n in ns {
+            if let c = cands.filter({ $0.name.hasPrefix(n) || $0.symbol.hasPrefix(n) }).min(by: { $0.name.count < $1.name.count }) { return c.key }
         }
         return nil
     }
@@ -80,7 +115,6 @@ public actor SaxoPriceProvider: MarketDataProvider {
     /// starts with or contains it (spaces and signs ignored). None otherwise: a wrong index is
     /// worse than none.
     static func bestIndex(_ found: [(Instrument, SaxoKey)], name: String) -> SaxoKey? {
-        func norm(_ x: String) -> String { x.lowercased().filter { $0.isLetter || $0.isNumber } }
         let n = norm(name)
         guard !n.isEmpty else { return nil }
         let names = found.map { ([norm($0.0.name), norm($0.0.symbol)], $0.1) }

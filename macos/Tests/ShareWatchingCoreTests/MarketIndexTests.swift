@@ -78,4 +78,19 @@ import Testing
         #expect(SaxoPriceProvider.bestIndex(cfds, name: "Germany 40") == nil)
         #expect(SaxoPriceProvider.bestIndex(rows, name: "DAX") == nil)
     }
+
+    @Test func saxoWholeListPicksByAnyName() {
+        func cfd(_ sym: String, _ name: String, _ uic: String) -> (Instrument, SaxoPriceProvider.SaxoKey) {
+            (Instrument(symbol: sym, name: name, providerID: "s"), SaxoPriceProvider.SaxoKey(uic: uic, assetType: "CfdOnIndex"))
+        }
+        let list = [cfd("US500.I", "US 500", "1"), cfd("UK100.I", "UK 100 Cash", "2"), cfd("GER40.I", "Germany 40", "3"),
+                    cfd("TECDAX.I", "TecDAX", "4"), cfd("BELG20.I", "Belgium 20", "5")]
+        #expect(SaxoPriceProvider.pickIndex(list, names: ["UK 100", "UK100"])?.uic == "2")      // by Saxo's symbol
+        #expect(SaxoPriceProvider.pickIndex(list, names: ["Belgium 20", "BEL20"])?.uic == "5")
+        #expect(SaxoPriceProvider.pickIndex(list, names: ["Germany 40"])?.uic == "3")
+        #expect(SaxoPriceProvider.pickIndex(list, names: ["DAX"]) == nil)                        // not TecDAX
+        #expect(SaxoPriceProvider.pickIndex(list, names: ["France 40", "FRA40"]) == nil)
+        let ix = MarketIndex.resolve("bel20")!
+        #expect(ix.saxoCFD.contains("Belgium 20"))
+    }
 }

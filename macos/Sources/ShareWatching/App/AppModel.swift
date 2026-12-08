@@ -315,7 +315,7 @@ final class AppModel {
         let saxoID = config(src.providerID)?.kind == ProviderRegistry.saxoPrices ? src.providerID
             : data.providers.first { $0.kind == ProviderRegistry.saxoPrices }?.id
         if let saxoID, let p = try? provider(saxoID) as? SaxoPriceProvider {
-            for (type, names, label) in [("StockIndex", [m.saxoSearch], "Saxo"), ("CfdOnIndex", m.saxoCFD, "Saxo, index CFD")] where !names.isEmpty {
+            for (type, names, label) in [("StockIndex", (m.saxoSearch == m.name ? [m.name] : [m.saxoSearch, m.name]), "Saxo"), ("CfdOnIndex", m.saxoCFD, "Saxo, index CFD")] where !names.isEmpty {
                 do {
                     let cacheKey = m.id + "|" + type
                     let symbol: String?
@@ -339,7 +339,7 @@ final class AppModel {
             throw saxoError ?? ProviderError.notConfigured("Saxo prices or an EODHD data provider")
         }
         if interval.isIntraday, planFeatures(e.id)?.intraday == .no {
-            throw saxoError ?? ProviderError.notInPlan("intraday prices of \(m.name) (and Saxo has none)")
+            throw saxoError ?? ProviderError.notInPlan("intraday prices of \(m.name), and Saxo has neither the index nor a CFD that follows it")
         }
         let b = try await cache.bars(provider: p, symbol: m.eodhd, interval: interval, range: range)
         return (b, "EODHD")
