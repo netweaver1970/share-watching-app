@@ -72,8 +72,7 @@ struct PortfolioView: View {
         }
         .sheet(item: $editing) { t in
             TransactionEditor(transaction: t) { saved in
-                if let i = model.data.transactions.firstIndex(where: { $0.id == saved.id }) { model.data.transactions[i] = saved }
-                else { model.data.transactions.append(saved) }
+                model.data.saveTransaction(saved)
             }
         }
     }
@@ -96,9 +95,7 @@ struct PortfolioView: View {
         var inst: Instrument?
         if case .instrument(let id) = model.selection { inst = model.instrument(id) }
         inst = inst ?? model.allItems.first?.instrument
-        return Trade(date: .now, kind: .buy,
-                           instrument: inst ?? Instrument(symbol: "", providerID: model.data.activeProviderID),
-                           quantity: 1, price: inst.flatMap { model.quotes[$0.id]?.price } ?? 0, broker: model.defaultBank)
+        return model.data.newTransaction(inst, price: inst.flatMap { model.quotes[$0.id]?.price })
     }
 
     /// Totals in the base currency: values at today's rate, costs at each trade's date.
@@ -194,22 +191,20 @@ struct PortfolioView: View {
                     Divider()
                     Button("Not Said") { setBank(nil, ids) }
                 }
-                Button("Delete", role: .destructive) { model.data.transactions.removeAll { ids.contains($0.id) } }
+                Button("Delete", role: .destructive) { model.data.deleteTransactions(ids) }
             }
         } primaryAction: { ids in
             editing = model.data.transactions.first { ids.contains($0.id) }
         }
         .onDeleteCommand {
-            model.data.transactions.removeAll { selectedTrades.contains($0.id) }
+            model.data.deleteTransactions(selectedTrades)
             selectedTrades = []
         }
     }
 
     /// Marks the transactions as bought, sold or kept at a bank.
     func setBank(_ bank: String?, _ ids: Set<Trade.ID>) {
-        for i in model.data.transactions.indices where ids.contains(model.data.transactions[i].id) {
-            model.data.transactions[i].broker = bank
-        }
+        model.data.setBank(bank, for: ids)
     }
 
     func exportCSV() {
@@ -218,11 +213,7 @@ struct PortfolioView: View {
         panel.nameFieldStringValue = "transactions.csv"
         guard panel.runModal() == .OK, let url = panel.url else { return }
         do {
-            // By name, unless two banks share it (then by id, so they don't swap on reading back).
-            let names = Dictionary(grouping: model.data.tariffs, by: { $0.name.lowercased() })
-            try PortfolioMath.exportCSV(model.data.transactions, brokerName: { id in
-                model.data.bank(id).flatMap { names[$0.name.lowercased()]?.count == 1 ? $0.name : nil }
-            }).write(to: url, atomically: true, encoding: .utf8)
+            try model.data.transactionsCSV().write(to: url, atomically: true, encoding: .utf8)
             message = "Exported \(model.data.transactions.count) transactions."
         } catch { message = error.localizedDescription }
     }
@@ -232,16 +223,8 @@ struct PortfolioView: View {
         panel.allowedContentTypes = [.commaSeparatedText, .plainText]
         guard panel.runModal() == .OK, let url = panel.url else { return }
         do {
-            let txs = try PortfolioMath.importCSV(String(contentsOf: url, encoding: .utf8))
-            // Importing the same file twice must not double every holding.
-            // Banks by name or id, for the rows kept; one not in the list yet is added to it.
-            let new = txs.filter { t in !model.data.transactions.contains { PortfolioMath.sameTrade($0, t) } }.map { t in
-                var t = t
-                t.broker = t.broker.map(model.resolveBank)
-                return t
-            }
-            model.data.transactions += new
-            message = "Imported \(new.count) transactions" + (new.count < txs.count ? " (\(txs.count - new.count) already there)." : ".")
+            let r = try model.data.importTransactions(csv: String(contentsOf: url, encoding: .utf8))
+            message = "Imported \(r.added) transactions" + (r.added < r.read ? " (\(r.read - r.added) already there)." : ".")
         } catch { message = error.localizedDescription }
     }
 }
@@ -257,18 +240,7 @@ struct TransactionEditor: View {
     var body: some View {
         Form {
             Picker("Kind", selection: Binding(get: { transaction.kind }, set: { k in
-                let wasCash = transaction.kind.isCash
-                transaction.kind = k
-                // Cash entries belong to a cash account, not to a security.
-                if k.isCash && !wasCash {
-                    lastSecurity = transaction.instrument
-                    transaction.instrument = .cash(model.data.baseCurrency)
-                    transaction.quantity = 1
-                } else if !k.isCash && wasCash {
-                    transaction.instrument = lastSecurity ?? instruments.first ?? Instrument(symbol: "", providerID: model.data.activeProviderID)
-                }
-                if k == .split { transaction.price = 0; transaction.fees = 0; if transaction.quantity == 1 { transaction.quantity = 2 } }
-                if k == .sell, let b = model.bankOfBuys(transaction.instrument) { transaction.broker = b }
+                transaction.switchKind(to: k, in: model.data, lastSecurity: &lastSecurity)
             })) {
                 ForEach(Trade.Kind.allCases) { Text($0.rawValue).tag($0) }
             }
@@ -324,19 +296,14 @@ struct TransactionEditor: View {
                 Button("Cancel") { dismiss() }.keyboardShortcut(.cancelAction)
                 Button("Save") { onSave(transaction); dismiss() }
                     .keyboardShortcut(.defaultAction)
-                    .disabled(transaction.instrument.symbol.isEmpty || (!transaction.kind.isAmount && transaction.quantity <= 0))
+                    .disabled(!transaction.canSave)
             }
         }
         .padding(20)
         .frame(width: 440)
     }
 
-    var instruments: [Instrument] {
-        var seen = Set<String>(), out: [Instrument] = []
-        for i in model.allItems.map(\.instrument) + model.data.transactions.map(\.instrument) + [transaction.instrument]
-            where !i.symbol.isEmpty && !i.isCash && seen.insert(i.id).inserted { out.append(i) }
-        return out
-    }
+    var instruments: [Instrument] { model.data.transactionInstruments(including: transaction.instrument) }
 }
 
 /// Splits the provider reported that the portfolio doesn't have yet: tick the ones to add.

@@ -73,8 +73,8 @@ struct SyncView: View {
                 }
                 .disabled(sync.location == nil)
                 Text(model.data.syncSecrets
-                     ? "Watchlists, transactions, journal, plan, targets, settings and API keys come from the data file. Writing a journal entry or adding a key here sends it back. Broker sign-ins aren't synced; ordering and alerts stay on the Mac for now."
-                     : "Watchlists, transactions, journal, plan, targets and settings come from the data file. Writing a journal entry here sends it back. API keys and broker sign-ins aren't synced; ordering and alerts stay on the Mac for now.")
+                     ? "Watchlists, transactions, journal, plan, targets, settings and API keys come from the data file. Changes made here (watchlists, transactions, journal, keys) go back to it. Broker sign-ins aren't synced; alerts stay on the Mac."
+                     : "Watchlists, transactions, journal, plan, targets and settings come from the data file. Changes made here (watchlists, transactions, journal) go back to it. API keys and broker sign-ins aren't synced; alerts stay on the Mac.")
                     .font(.caption).foregroundStyle(.secondary)
                 Text("The file is encrypted with ChaCha20-Poly1305 and a 256-bit key made from your passphrase; this device keeps the key in its Keychain, so you type the passphrase once.")
                     .font(.caption).foregroundStyle(.secondary)

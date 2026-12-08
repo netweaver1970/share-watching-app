@@ -105,13 +105,7 @@ extension AppModel {
 
     /// Adds a bank or broker to the list (without prices yet) and returns its id.
     @discardableResult
-    func addBank(name: String) -> String {
-        var unique = name, n = 2
-        while data.tariffs.contains(where: { $0.name.lowercased() == unique.lowercased() }) { unique = "\(name) \(n)"; n += 1 }
-        let t = BrokerTariff(name: unique, venues: [.other: [CommissionTier(upTo: nil)]])
-        data.tariffs.append(t)
-        return t.id
-    }
+    func addBank(name: String) -> String { data.addBank(name: name) }
 
     /// What still uses a bank: transactions, connections, the plan. It can be removed only when nothing does.
     func bankUses(_ id: String) -> [String] {
@@ -141,12 +135,7 @@ extension AppModel {
     }
 
     /// The bank id for a name or id read from a file; a name not in the list is added to it.
-    func resolveBank(_ text: String) -> String {
-        if data.tariffs.contains(where: { $0.id == text }) { return text }
-        let key = text.trimmingCharacters(in: .whitespaces).lowercased()
-        if let t = data.tariffs.first(where: { $0.name.lowercased() == key }) { return t.id }
-        return addBank(name: text.trimmingCharacters(in: .whitespaces))
-    }
+    func resolveBank(_ text: String) -> String { data.resolveBank(text) }
 
     /// Removes a broker and its Keychain items. Its orders stay in the list as history.
     func removeBroker(_ id: String) {

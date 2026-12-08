@@ -35,6 +35,7 @@ struct ChartView: View {
     @State private var span: Span = .y1
     @State private var style: Style = .line
     @State private var writing = false
+    @State private var recording: Trade?
 
     var body: some View {
         if let inst = model.instrument(instrumentID) {
@@ -75,9 +76,16 @@ struct ChartView: View {
             }
             if let ctx { ContextSection(ctx: ctx, currency: inst.currency) }
             if let p = model.position(inst.id) { PositionSection(p: p, price: q?.price ?? bars.last?.close) }
+            Section {
+                Button { recording = model.data.newTransaction(inst, price: q?.price) } label: {
+                    Label("Record a Transaction…", systemImage: "plus.circle")
+                }
+            } footer: {
+                Text("A buy, sell or dividend at your bank, for the portfolio.")
+            }
             Section("Journal") {
                 let entries = model.data.journal.filter { $0.instrumentID == inst.id }
-                ForEach(entries) { JournalRow(e: $0) }
+                ForEach(entries) { e in NavigationLink { JournalDetail(id: e.id) } label: { JournalRow(e: e) } }
                 Button { writing = true } label: { Label("New Entry", systemImage: "square.and.pencil") }
             }
         }
@@ -89,6 +97,7 @@ struct ChartView: View {
             await load(inst)
         }
         .sheet(isPresented: $writing) { NewJournalEntry(preset: inst) }
+        .sheet(item: $recording) { TransactionEditorSheet(transaction: $0) }
     }
 
     var shown: [Bar] {

@@ -6,14 +6,10 @@ import ShareWatchingCore
 
 extension AppModel {
     /// The bank a new transaction starts with: that of the latest one (none when it says none).
-    var defaultBank: String? {
-        data.transactions.max { $0.date < $1.date }?.broker
-    }
+    var defaultBank: String? { data.defaultBank }
 
     /// Where an instrument was bought last, so a sell starts at the same bank.
-    func bankOfBuys(_ inst: Instrument) -> String? {
-        data.transactions.filter { $0.kind == .buy && $0.instrument.id == inst.id }.max { $0.date < $1.date }?.broker
-    }
+    func bankOfBuys(_ inst: Instrument) -> String? { data.bankOfBuys(inst) }
 
     /// Cash in the base currency, adding up what can be converted, and the currencies without a rate.
     func cashInBase(_ byCurrency: [String: Double]) -> (total: Double, missing: [String]) {

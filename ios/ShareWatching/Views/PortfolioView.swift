@@ -37,7 +37,7 @@ struct PortfolioView: View {
             PriceProblems(providerIDs: Set(s.holdings.map { model.priceSource($0.position.instrument).providerID }))
             Section("Holdings") {
                 if s.holdings.isEmpty {
-                    Text("No holdings yet. Transactions are entered on the Mac and arrive here through the data file.")
+                    Text("No holdings yet. Add your transactions below, here or on the Mac.")
                         .foregroundStyle(.secondary)
                 }
                 ForEach(s.holdings) { h in
@@ -49,6 +49,11 @@ struct PortfolioView: View {
                     ForEach(s.cash, id: \.currency) { c in
                         LabeledContent(c.currency, value: Fmt.money(c.amount, c.currency)).monospacedDigit()
                     }
+                }
+            }
+            Section {
+                NavigationLink { TransactionsView() } label: {
+                    LabeledContent("Transactions", value: "\(model.data.transactions.count)")
                 }
             }
         }
