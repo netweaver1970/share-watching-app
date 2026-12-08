@@ -41,6 +41,7 @@ public struct CommandProvider: MarketDataProvider {
     }
 
     func run(_ args: [String]) async throws -> Any {
+        #if os(macOS)
         let profile = self.profile
         var env = ProcessInfo.processInfo.environment
         for (k, v) in settings.values { env["SWA_" + k.uppercased()] = v }
@@ -79,6 +80,10 @@ public struct CommandProvider: MarketDataProvider {
                 cont.resume(throwing: ProviderError.notConfigured("cannot run \(profile.executable): \(error.localizedDescription)"))
             }
         }
+        #else
+        // iOS can't run other programs: the profile still syncs, it only works on the Mac.
+        throw ProviderError.unsupported("running a program (this provider works on the Mac only)")
+        #endif
     }
 
     public func search(_ query: String) async throws -> [Instrument] {

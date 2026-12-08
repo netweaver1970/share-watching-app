@@ -3,7 +3,7 @@ import PackageDescription
 
 let package = Package(
     name: "ShareWatching",
-    platforms: [.macOS(.v14)],
+    platforms: [.macOS(.v14), .iOS(.v17)],
     products: [
         .library(name: "ShareWatchingCore", targets: ["ShareWatchingCore"]),
         .executable(name: "ShareWatching", targets: ["ShareWatching"]),
