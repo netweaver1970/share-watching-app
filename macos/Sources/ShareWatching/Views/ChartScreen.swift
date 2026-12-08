@@ -133,12 +133,15 @@ struct ChartScreen: View {
                     Text("Indicators").tag("indicators")
                     Text("Triggers").tag("triggers")
                     Text("Drawings").tag("drawings")
+                    Text("Trading").tag("trading")
                 }
                 .pickerStyle(.segmented).labelsHidden().padding(.horizontal, 14).padding(.top, 10)
                 if inspectorTab == "indicators" {
                     IndicatorBuilder(chart: chart, instrument: instrument)
                 } else if inspectorTab == "drawings" {
                     DrawingList(instrument: instrument)
+                } else if inspectorTab == "trading" {
+                    TradingPanel(instrument: instrument)
                 } else if inspectorTab == "triggers" {
                     TriggerBuilder(instrument: instrument, chart: chart, bars: computed.base, outputs: computed.allOutputs, interval: settings.interval)
                 } else {

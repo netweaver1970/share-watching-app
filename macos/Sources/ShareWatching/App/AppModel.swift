@@ -81,6 +81,8 @@ final class AppModel {
     /// open orders, what the order ticket opens with, and the broker being signed in to.
     /// (The broker instances, the order task and the order bookkeeping live in the shared desk.)
     @ObservationIgnored private(set) lazy var desk = OrderDesk(host: self)
+    /// How instruments trade: recorded spreads, listings compared, NAV premium (shared with the iPhone).
+    @ObservationIgnored private(set) lazy var quality = TradingQualityDesk(host: self, folder: store.url.deletingLastPathComponent())
     var brokerInstances: [String: any Broker] {
         get { desk.brokerInstances }
         set { desk.brokerInstances = newValue }
@@ -574,6 +576,7 @@ final class AppModel {
                         if let inst = insts.first(where: { source[$0.id]!.symbol.caseInsensitiveCompare(q.symbol) == .orderedSame })
                             ?? (insts.count == 1 ? insts.first : nil) {
                             quotes[inst.id] = q
+                            quality.record(inst.id, q)
                         }
                     }
                 case .failure(let e):

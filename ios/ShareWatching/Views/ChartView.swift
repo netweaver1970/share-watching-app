@@ -47,6 +47,7 @@ struct ChartView: View {
             }
             if let ctx { ContextSection(ctx: ctx, currency: inst.currency) }
             if let p = model.position(inst.id) { PositionSection(p: p, price: q?.price ?? bars.last?.close) }
+            TradingSummarySection(instrument: inst)
             if !model.data.brokers.isEmpty {
                 let orders = model.data.brokerOrders.filter { $0.request.instrument.id == inst.id && !$0.hidden }
                 Section("Trade") {

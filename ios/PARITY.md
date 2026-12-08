@@ -54,6 +54,7 @@ editing, journal, transaction editing, chart computation and the order desk (`Or
 | Market-index overlay on a chart | Mac | Needs another instrument's bars; not on iOS yet |
 | Hover OHLC, zoom, scroll | Both | iOS: touch to read a bar, span picker; no pinch zoom |
 | Context: 52-week range, 200-day average, largest falls | Both | |
+| Trading quality: spread now and through the day, listings compared through Saxo, NAV premium/discount, order-ticket warnings | Both | Spreads recorded per device (`spreads.json`, not synced); `TradingQualityDesk` in Core |
 | Your position on the chart page | iOS | Mac shows it in the Portfolio |
 | Trading-window badge (Europe and New York both open) | Mac | |
 | Extra chart windows, reopened at launch | Mac (n/a) | No windows on iPhone; iPad could, low value |

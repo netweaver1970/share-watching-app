@@ -145,6 +145,40 @@ public actor SaxoPriceProvider: MarketDataProvider {
         return Self.rank(Self.instruments(rows, providerID: id), for: inst)
     }
 
+    /// Every exchange listing of the same fund or share at Saxo: by ISIN when known (Saxo's search
+    /// answers each listing of it), else those with the description of the best match by code.
+    /// `primary` marks Saxo's primary listing.
+    public func listings(of inst: Instrument, isin: String?) async throws -> [SaxoListing] {
+        let byISIN = isin?.isEmpty == false
+        let code = inst.symbol.split(whereSeparator: { $0 == "." || $0 == ":" }).first.map(String.init) ?? inst.symbol
+        let rows = try await Self.rows(call("/ref/v1/instruments", ["Keywords": byISIN ? isin! : code, "AssetTypes": Self.assetTypes]))
+        let found = Self.listings(rows, of: inst, byISIN: byISIN, providerID: id)
+        for l in found { keys[l.instrument.symbol.lowercased()] = l.key }
+        return found
+    }
+
+    public struct SaxoListing: Sendable {
+        public var instrument: Instrument
+        public var key: SaxoKey
+        public var primary: Bool
+    }
+
+    static func listings(_ rows: [[String: Any]], of inst: Instrument, byISIN: Bool, providerID: String) -> [SaxoListing] {
+        var primaries: [String: String] = [:]
+        for r in rows {
+            if let uic = SaxoBroker.string(r["Identifier"]), let p = SaxoBroker.string(r["PrimaryListing"]) { primaries[uic] = p }
+        }
+        // Funds at Saxo are bought from the fund, not on an exchange.
+        var found = instruments(rows, providerID: providerID).filter { $0.1.assetType != "Fund" }
+        if !byISIN {
+            // Searched by code: other funds can answer too; keep the best match's own listings.
+            found = rank(found, for: inst)
+            guard let top = found.first else { return [] }
+            found = found.filter { norm($0.0.name) == norm(top.0.name) }
+        }
+        return found.map { SaxoListing(instrument: $0.0, key: $0.1, primary: primaries[$0.1.uic] == $0.1.uic) }
+    }
+
     static func rank(_ found: [(Instrument, SaxoKey)], for inst: Instrument) -> [(Instrument, SaxoKey)] {
         let code = (inst.symbol.split(separator: ".").first.map(String.init) ?? inst.symbol).lowercased()
         let exchange = inst.symbol.split(separator: ".").dropFirst().first.map { String($0).lowercased() } ?? inst.exchange.lowercased()
@@ -247,6 +281,12 @@ public actor SaxoPriceProvider: MarketDataProvider {
             upTo = first.time.addingTimeInterval(-1)
         }
         return out.filter { range.start <= $0.time && $0.time <= range.end }
+    }
+
+    /// The last `count` daily bars in one request (for the average volume of a listing).
+    public func recentDailyBars(_ symbol: String, count: Int = 30) async throws -> [Bar] {
+        let k = try await key(symbol)
+        return Self.parseBars(try await call("/chart/v3/charts", ["AssetType": k.assetType, "Uic": k.uic, "Horizon": "1440", "Count": String(count)]))
     }
 
     static func parseBars(_ j: [String: Any]) -> [Bar] {

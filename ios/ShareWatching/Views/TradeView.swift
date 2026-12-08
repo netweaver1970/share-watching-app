@@ -348,8 +348,20 @@ struct OrderTicketSheet: View {
                                 .foregroundStyle(l.tone == .good ? Color.green : l.tone == .caution ? .orange : .secondary)
                         }
                     }
+                    // The spread against what is usual, and a cheaper listing elsewhere (Trading).
+                    ForEach(model.quality.warnings(i, amount: orderPrice.map { quantity * $0 }.flatMap { $0 > 0 ? $0 : nil }), id: \.self) { w in
+                        Label {
+                            Text(w)
+                        } icon: {
+                            Image(systemName: "exclamationmark.triangle").foregroundStyle(.orange)
+                        }
+                    }
                     if entryBars?.id != i.id { Text("Loading the price history…").font(.caption).foregroundStyle(.secondary) }
                 }
+            }
+            // Saxo has no daily allowance: the listings are compared once per instrument per session.
+            .task(id: i.id) {
+                if model.quality.checks[i.id] == nil, model.quality.canCheckListings() { await model.quality.checkListings(i) }
             }
         } header: { Text("Entry check") } footer: {
             Text("When and at what price you would trade, not whether the fund is good value. Holidays are not known. Not financial advice.")

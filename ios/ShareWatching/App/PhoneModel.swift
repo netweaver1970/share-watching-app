@@ -32,6 +32,8 @@ final class PhoneModel {
     @ObservationIgnored private var builtBrokers: [String: BrokerConfiguration] = [:]
     /// Orders: checking, placing, following, booking. Shared with the Mac (Core).
     @ObservationIgnored private(set) lazy var desk = OrderDesk(host: self, device: Self.deviceID)
+    /// How instruments trade: recorded spreads, listings compared, NAV premium (shared with the Mac).
+    @ObservationIgnored private(set) lazy var quality = TradingQualityDesk(host: self, folder: folder)
 
     /// This iPhone or iPad, for the orders it places (only the placing device follows an order).
     static var deviceID: String {
@@ -239,6 +241,7 @@ final class PhoneModel {
                         if let inst = insts.first(where: { priceSource($0).symbol.caseInsensitiveCompare(q.symbol) == .orderedSame })
                             ?? (insts.count == 1 ? insts.first : nil) {
                             quotes[inst.id] = q
+                            quality.record(inst.id, q)
                         }
                     }
                 case .failure(let e):
@@ -424,6 +427,10 @@ final class PhoneModel {
 }
 
 // MARK: trading
+
+extension PhoneModel: TradingQualityHost {
+    func isinForListings(_ inst: Instrument) async -> String? { await findISIN(inst)?.isin }
+}
 
 extension PhoneModel: OrderDeskHost {
     func latestPrice(_ inst: Instrument) -> Double? { quotes[inst.id]?.price }

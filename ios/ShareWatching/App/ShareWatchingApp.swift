@@ -24,6 +24,7 @@ struct ShareWatchingApp: App {
             case .background:
                 // A change made just before leaving goes out now, in the time iOS gives to finish.
                 model.saveNow()
+                model.quality.saveNow()
                 let task = UIApplication.shared.beginBackgroundTask(withName: "sync")
                 Task {
                     await model.sync.syncNow()

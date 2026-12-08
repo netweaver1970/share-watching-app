@@ -304,6 +304,10 @@ extension AppModel {
     }
 }
 
+extension AppModel: TradingQualityHost {
+    func isinForListings(_ inst: Instrument) async -> String? { await findISIN(inst)?.isin }
+}
+
 extension AppModel: OrderDeskHost {
     func latestQuote(_ id: String) -> Quote? { quotes[id] }
     var portfolioPositions: [Position] { (try? positions.get()) ?? [] }

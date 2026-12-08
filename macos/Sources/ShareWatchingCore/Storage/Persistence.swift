@@ -138,6 +138,9 @@ public struct AppData: Codable, Sendable {
     /// Instruments whose prices come from another source than the one they were added with
     /// (e.g. Saxo for a fund added from EODHD), by Instrument.id.
     public var priceRoutes: [String: PriceRoute] = [:]
+    /// Where each fund's published NAV comes from (a data provider and its symbol there), by
+    /// Instrument.id: for its premium or discount on the exchange.
+    public var navSources: [String: NAVSource] = [:]
     /// Full sync: the API keys go into the encrypted data file too (a setting for every device).
     public var syncSecrets = false
 
@@ -233,6 +236,7 @@ extension AppData {
         fundHoldings = (try? c.decodeIfPresent([String: Lossy<FundHoldings>].self, forKey: .fundHoldings))?.compactMapValues(\.value) ?? [:]
         journal = (try? c.decodeIfPresent([Lossy<JournalEntry>].self, forKey: .journal))?.compactMap(\.value) ?? []
         syncSecrets = (try? c.decodeIfPresent(Bool.self, forKey: .syncSecrets)) ?? false
+        navSources = (try? c.decodeIfPresent([String: Lossy<NAVSource>].self, forKey: .navSources))?.compactMapValues(\.value) ?? [:]
     }
 
     /// The chart setup a symbol is shown with: its own, or the general one.
