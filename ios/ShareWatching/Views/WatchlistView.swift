@@ -11,6 +11,7 @@ struct WatchlistView: View {
     @State private var renaming = false
     @State private var newName = ""
     @State private var confirmDelete = false
+    @State private var editMode: EditMode = .inactive
 
     var body: some View {
         let list = model.data.watchlists.first { $0.id == id }
@@ -37,6 +38,7 @@ struct WatchlistView: View {
                 Text("This watchlist was removed.").foregroundStyle(.secondary)
             }
         }
+        .environment(\.editMode, $editMode)
         .navigationTitle(list?.name ?? "Watchlist")
         .toolbar {
             if list != nil {
@@ -45,13 +47,18 @@ struct WatchlistView: View {
                 }
                 ToolbarItem(placement: .primaryAction) {
                     Menu {
+                        Button { withAnimation { editMode = editMode.isEditing ? .inactive : .active } } label: {
+                            Label(editMode.isEditing ? "Done Editing" : "Reorder or Remove", systemImage: "arrow.up.arrow.down")
+                        }
                         Button { newName = list?.name ?? ""; renaming = true } label: { Label("Rename", systemImage: "pencil") }
                         if model.data.watchlists.count > 1 {
                             Button(role: .destructive) { confirmDelete = true } label: { Label("Delete Watchlist", systemImage: "trash") }
                         }
                     } label: { Label("More", systemImage: "ellipsis.circle") }
                 }
-                ToolbarItem(placement: .secondaryAction) { EditButton() }
+                if editMode.isEditing {
+                    ToolbarItem(placement: .confirmationAction) { Button("Done") { withAnimation { editMode = .inactive } } }
+                }
             }
         }
         .sheet(isPresented: $adding) { AddSymbolSheet(listID: id) }

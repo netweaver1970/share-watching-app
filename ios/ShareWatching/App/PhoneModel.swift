@@ -258,6 +258,13 @@ final class PhoneModel {
         return try await cache.bars(provider: p, symbol: src.symbol, interval: interval, range: range)
     }
 
+    /// The intervals a chart of this instrument can show: the provider's own (intraday ones
+    /// included), and day, week and month (coarser bars are built from finer ones).
+    func chartIntervals(_ inst: Instrument) -> [BarInterval] {
+        let native = (try? provider(priceSource(inst).providerID))?.capabilities.intervals ?? [.d1]
+        return BarInterval.allCases.filter { native.contains($0) || [.d1, .w1, .mn1].contains($0) }
+    }
+
     // MARK: currencies
 
     var baseSign: String { Currencies.symbol(data.baseCurrency) }
