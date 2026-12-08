@@ -263,39 +263,23 @@ final class AppModel {
     }
 
     func add(_ inst: Instrument, to listID: UUID? = nil) {
-        guard let li = data.watchlists.firstIndex(where: { $0.id == (listID ?? data.watchlists.first?.id) }) else {
-            data.watchlists.append(Watchlist(name: "Watchlist", items: [WatchItem(instrument: inst)]))
-            return
-        }
-        if !data.watchlists[li].items.contains(where: { $0.id == inst.id }) {
-            data.watchlists[li].items.append(WatchItem(instrument: inst))
-        }
+        data.addToWatchlist(inst, list: listID)
         selection = .instrument(inst.id)
         Task { await refreshQuotes(force: true) }
     }
 
     func remove(_ itemID: String, from listID: UUID) {
-        guard let li = data.watchlists.firstIndex(where: { $0.id == listID }) else { return }
-        data.watchlists[li].items.removeAll { $0.id == itemID }
-        forgetUnused([itemID])
-    }
-
-    /// After symbols leave the watchlists: those no longer on any list nor in the portfolio drop
-    /// their target weight and Compare place (nothing can price them), and stop being selected.
-    func forgetUnused(_ ids: [String]) {
-        for id in ids where instrument(id) == nil {
-            data.targets[id] = nil
-            for g in data.allocation.indices { data.allocation[g].members.removeAll { $0 == id } }
-            data.compareIDs?.removeAll { $0 == id }
-            if selection == .instrument(id) { selection = .portfolio }
-        }
+        deselect(data.removeFromWatchlist(itemID, list: listID))
     }
 
     /// Deletes a watchlist (not the last one); a symbol selected from it is no longer shown.
     func deleteWatchlist(_ id: UUID) {
-        guard data.watchlists.count > 1, let list = data.watchlists.first(where: { $0.id == id }) else { return }
-        data.watchlists.removeAll { $0.id == id }
-        forgetUnused(list.items.map(\.id))
+        deselect(data.deleteWatchlist(id))
+    }
+
+    /// Symbols no longer on any list nor in the portfolio stop being selected.
+    private func deselect(_ gone: [String]) {
+        for id in gone where selection == .instrument(id) { selection = .portfolio }
     }
 
     // MARK: data

@@ -29,6 +29,11 @@ struct ContentView: View {
                     Label("Journal", systemImage: "book.closed").tag(Page.journal)
                 }
                 Section {
+                    Button { page = .watchlist(model.data.newWatchlist()) } label: {
+                        Label("New Watchlist", systemImage: "plus")
+                    }
+                }
+                Section {
                     HStack {
                         Label("Sync & Keys", systemImage: "arrow.triangle.2.circlepath")
                         Spacer()
@@ -52,6 +57,10 @@ struct ContentView: View {
             }
         }
         .onChange(of: page) { path = NavigationPath() }
+        .onChange(of: model.data.watchlists.map(\.id)) { _, ids in
+            // The list shown was deleted (here or on another device): back to the portfolio.
+            if case .watchlist(let id)? = page, !ids.contains(id) { page = .portfolio }
+        }
         .task {
             // Start on the portfolio once there is data; on the sync page until then.
             if page == nil { page = sync.isOn ? .portfolio : .sync }

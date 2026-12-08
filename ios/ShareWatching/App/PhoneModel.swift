@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 // The iPhone and iPad app's state: the same AppData as the Mac (kept in step through the encrypted
 // data file, see PhoneSync), live quotes from the configured data providers, and exchange rates
-// for totals in the base currency. A read-mostly companion: what can be changed here is the
-// journal and this device's API keys.
+// for totals in the base currency. A companion: watchlists, the journal and this device's API
+// keys can be changed here.
 import Foundation
 import Observation
 import ShareWatchingCore
@@ -374,6 +374,25 @@ final class PhoneModel {
 
     func position(_ id: String) -> Position? {
         (try? ledger.get())?.positions.first { $0.id == id && $0.quantity > 0 }
+    }
+
+    // MARK: watchlists
+
+    /// Providers a symbol can be added from here ("command" ones can't run on iPhone or iPad).
+    var addableProviders: [ProviderConfiguration] {
+        data.providers.filter { $0.kind != ProviderRegistry.command }
+    }
+
+    /// Search one provider; nil when it has no search (add the symbol as typed instead).
+    func search(_ query: String, providerID: String) async throws -> [Instrument]? {
+        let p = try provider(providerID)
+        guard p.capabilities.search else { return nil }
+        return try await p.search(query)
+    }
+
+    func add(_ inst: Instrument, to listID: UUID?) {
+        data.addToWatchlist(inst, list: listID)
+        Task { await refreshQuotes() }
     }
 
     // MARK: journal

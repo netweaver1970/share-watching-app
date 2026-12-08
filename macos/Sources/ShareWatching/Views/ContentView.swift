@@ -148,7 +148,7 @@ struct SidebarView: View {
                         Spacer()
                         Menu {
                             Button("Rename") { renaming = list.id }
-                            Button("New watchlist") { model.data.watchlists.append(Watchlist(name: "Watchlist \(model.data.watchlists.count + 1)")) }
+                            Button("New watchlist") { model.data.newWatchlist() }
                             if model.data.watchlists.count > 1 {
                                 Button("Delete watchlist", role: .destructive) { model.deleteWatchlist(list.id) }
                             }
