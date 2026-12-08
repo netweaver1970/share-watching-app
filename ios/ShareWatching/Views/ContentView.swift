@@ -37,7 +37,7 @@ struct ContentView: View {
                     .tag(Page.sync)
                 }
             }
-            .navigationTitle("Share Watching")
+            .navigationTitle("SharesWatch")
         } detail: {
             NavigationStack(path: $path) {
                 Group {

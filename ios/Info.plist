@@ -8,7 +8,7 @@
 			<key>UTTypeIdentifier</key>
 			<string>com.sharewatching.datafile</string>
 			<key>UTTypeDescription</key>
-			<string>Share Watching data file</string>
+			<string>SharesWatch data file</string>
 			<key>UTTypeConformsTo</key>
 			<array>
 				<string>public.data</string>

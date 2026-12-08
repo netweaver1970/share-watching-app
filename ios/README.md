@@ -1,4 +1,7 @@
-# Share Watching for iPhone and iPad
+# SharesWatch for iPhone and iPad
+
+(The app shows as "SharesWatch"; the Xcode target, scheme and folder keep the name
+"Share Watching" / `ShareWatching`, and the bundle id stays `com.sharewatching.ios`.)
 
 A read-mostly companion to the Mac app. It shares data with the Mac through the
 encrypted data file (Settings › Sync on the Mac), the way KeePassXC shares a database:
@@ -43,8 +46,8 @@ account signed in under Xcode › Settings › Accounts so Xcode can make the pr
 
 ## Scripts
 
-- `scripts/make-icon.swift`: draws the app icon
-  (`swift scripts/make-icon.swift ShareWatching/Assets.xcassets/AppIcon.appiconset/icon-1024.png`).
+- The app icon is the eye icon from `macos/Resources/AppIcon-iOS-1024.png`
+  (made by `macos/scripts/icon/make-icons.sh`), copied into `AppIcon.appiconset/icon-1024.png`.
 - `scripts/DataFileTool`: a test tool that makes and reads data files with Core, for trying
   the sync without the Mac app. The passphrase comes from `SW_TEST_PASSPHRASE`; it never
   touches the Keychain. Commands: `create`, `show`, `note`, `keyed`.

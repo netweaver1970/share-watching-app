@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
-// Share Watching for iPhone and iPad: a companion to the Mac app that shares its data through the
+// SharesWatch for iPhone and iPad: a companion to the Mac app that shares its data through the
 // encrypted data file, the way KeePassXC's mobile apps share a password database.
 import ShareWatchingCore
 import SwiftUI
