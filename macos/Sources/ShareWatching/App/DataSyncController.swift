@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 // Settings → Sync: keeps the app's data in step with an encrypted data file in a folder you
 // choose (one a sync app keeps up to date: Google Drive, OneDrive, Proton Drive, iCloud Drive,
-// Dropbox, Syncthing). Syncs at launch, a few seconds after each change, when the app comes to
-// the front, and every two minutes.
+// Dropbox, Syncthing) or on a WebDAV server (Nextcloud and the like). Syncs at launch, a few
+// seconds after each change, when the app comes to the front, and every two minutes.
 import AppKit
 import Foundation
 import ShareWatchingCore
@@ -16,7 +16,7 @@ final class DataSyncController {
     private(set) var status: Status = .off
     private(set) var conflicts: [String] = []
     /// Where the file is, as set up on this Mac (nil: not syncing).
-    private(set) var location: URL?
+    private(set) var location: DataFileLocation?
     @ObservationIgnored weak var model: AppModel?
     @ObservationIgnored private var engine: DataFileSync?
     @ObservationIgnored private var pending: Task<Void, Never>?
@@ -24,30 +24,29 @@ final class DataSyncController {
     @ObservationIgnored private var running = false
     @ObservationIgnored private var again = false
     @ObservationIgnored let folder: URL
+    /// WebDAV passwords, in the Keychain (read once per run).
+    @ObservationIgnored let webdavSecrets: any SecretStore = CachingSecretStore(KeychainStore(service: WebDAVAccount.keychainService))
 
     /// Where the file is, kept next to data.json (not in the app's defaults: a test copy with
     /// its own data folder must not sync into your file).
-    private var locationFile: URL { folder.appendingPathComponent("sync-location.txt") }
-    private func saveLocation(_ url: URL?) {
-        if let url { try? url.path.write(to: locationFile, atomically: true, encoding: .utf8) }
-        else { try? FileManager.default.removeItem(at: locationFile) }
+    private func saveLocation(_ location: DataFileLocation?) throws {
+        try DataFileLocation.save(location, in: folder)
     }
 
     init(folder: URL) {
         self.folder = folder
-        if let path = try? String(contentsOf: folder.appendingPathComponent("sync-location.txt"), encoding: .utf8),
-           !path.isEmpty { use(URL(fileURLWithPath: path.trimmingCharacters(in: .whitespacesAndNewlines))) }
+        use(DataFileLocation.load(from: folder))
         NotificationCenter.default.addObserver(forName: NSApplication.didBecomeActiveNotification, object: nil, queue: .main) { [weak self] _ in
             MainActor.assumeIsolated { self?.syncSoon(after: 0.5) }
         }
     }
 
-    private func use(_ url: URL?) {
-        location = url
-        engine = url.map { DataFileSync(transport: FolderTransport(url: $0), folder: folder) }
+    private func use(_ l: DataFileLocation?) {
+        location = l
+        engine = l.map { DataFileSync(transport: $0.transport(secrets: webdavSecrets), folder: folder) }
         timer?.invalidate()
         timer = nil
-        guard url != nil else { status = .off; return }
+        guard l != nil else { status = .off; return }
         timer = Timer.scheduledTimer(withTimeInterval: 120, repeats: true) { [weak self] _ in
             MainActor.assumeIsolated { self?.syncSoon(after: 0) }
         }
@@ -58,22 +57,37 @@ final class DataSyncController {
 
     // MARK: setting up
 
-    /// A new data file at `url` from this Mac's data.
-    func create(at url: URL, passphrase: String) async throws {
-        let e = DataFileSync(transport: FolderTransport(url: url), folder: folder)
-        try await e.create(from: localData(), passphrase: passphrase)
-        saveLocation(url)
-        use(url)
+    /// A new data file at `location` from this Mac's data. For WebDAV, `password` goes in the
+    /// Keychain (and out again when this fails).
+    func create(at location: DataFileLocation, password: String? = nil, passphrase: String) async throws {
+        try await settingUp(location, password: password) { e in
+            try await e.create(from: localData(), passphrase: passphrase)
+        }
         status = .synced(.now)
     }
 
     /// An existing data file (made on another device): this Mac's data is merged into it.
-    func open(_ url: URL, passphrase: String) async throws {
-        let e = DataFileSync(transport: FolderTransport(url: url), folder: folder)
-        try await e.unlock(passphrase: passphrase)
-        saveLocation(url)
-        use(url)
+    func open(_ location: DataFileLocation, password: String? = nil, passphrase: String) async throws {
+        try await settingUp(location, password: password) { e in
+            try await e.unlock(passphrase: passphrase)
+        }
         await syncNow()
+    }
+
+    private func settingUp(_ location: DataFileLocation, password: String?, _ body: (DataFileSync) async throws -> Void) async throws {
+        if case .webdav(let a) = location, let password { webdavSecrets.set(password, account: a.secretAccount) }
+        do {
+            try await body(DataFileSync(transport: location.transport(secrets: webdavSecrets), folder: folder))
+            try saveLocation(location)
+        } catch {
+            if password != nil { forgetPassword(location) }
+            throw error
+        }
+        use(location)
+    }
+
+    private func forgetPassword(_ location: DataFileLocation?) {
+        if case .webdav(let a) = location { webdavSecrets.set(nil, account: a.secretAccount) }
     }
 
     /// The passphrase for the file in use, when this Mac doesn't have its key (yet, or any more).
@@ -92,10 +106,12 @@ final class DataSyncController {
         status = .synced(.now)
     }
 
-    /// Stops syncing on this Mac: the data stays here, the file stays where it is.
+    /// Stops syncing on this Mac: the data stays here, the file stays where it is. Forgets the
+    /// file's key and the WebDAV password.
     func stop() {
         if let id = engine?.state.fileID { DataFileKeyStore().forget(id) }
-        saveLocation(nil)
+        forgetPassword(location)
+        try? saveLocation(nil)
         try? FileManager.default.removeItem(at: folder.appendingPathComponent("sync-state.json"))
         try? FileManager.default.removeItem(at: folder.appendingPathComponent("sync-base.json"))
         use(nil)
