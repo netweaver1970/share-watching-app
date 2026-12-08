@@ -1420,6 +1420,24 @@ actor PlannerTransport {
         #expect(order == ["FIRST.US", "UI.US", "RF.US", "BG.US"])
     }
 
+    @Test func spentListSurvivesARestart() async throws {
+        let f = FileManager.default.temporaryDirectory.appendingPathComponent("spent-\(UUID().uuidString).json")
+        defer { try? FileManager.default.removeItem(at: f) }
+        EODHDPlanner.spentFile = f
+        let t = PlannerTransport()
+        func make() -> EODHDPlanner {
+            EODHDPlanner(keyHash: "h1", transport: { await t.answer($0) }, perMinute: 60_000, now: { Self.noon }, sleep: { _ in })
+        }
+        _ = try await make().fetch(url("eod/A.US?x=1"))
+        _ = try await make().fetch(url("intraday/A.US?x=1"))   // after a "restart": added to the same list
+        let spent = await make().currentBudget().spent
+        #expect(spent["daily prices for charts and values"] == 1)
+        #expect(spent["intraday prices for charts (5 each)"] == 5)
+        // Another day starts empty.
+        let tomorrow = EODHDPlanner(keyHash: "h1", transport: { await t.answer($0) }, now: { Self.noon.addingTimeInterval(86_400) }, sleep: { _ in })
+        #expect(await tomorrow.currentBudget().spent.isEmpty)
+    }
+
     @Test func exhaustedRefusesAllButInteractive() async throws {
         let t = PlannerTransport(), p = EODHDPlanner(transport: { r in
             await t.record(r.url!)

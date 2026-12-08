@@ -99,6 +99,7 @@ final class AppModel {
         self.secrets = secrets
         self.cache = cache
         store.backup()   // before this launch saves anything over the file
+        EODHDPlanner.spentFile = store.url.deletingLastPathComponent().appendingPathComponent("eodhd-spent.json")
         self.data = store.load()
         // Settings from before the indicator builder: convert once, so the specs keep stable ids.
         if data.chart.indicators == nil { data.chart.indicators = data.chart.specs }

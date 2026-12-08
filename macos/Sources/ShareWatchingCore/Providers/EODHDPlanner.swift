@@ -66,7 +66,7 @@ public actor EODHDPlanner {
         let h = EODHDPlan.keyHash(key)
         return lock.withLock {
             if let p = planners[h] { return p }
-            let p = EODHDPlanner()
+            let p = EODHDPlanner(keyHash: h)
             planners[h] = p
             return p
         }
@@ -77,7 +77,41 @@ public actor EODHDPlanner {
         lock.withLock { planners[EODHDPlan.keyHash(key)] }
     }
 
+    // MARK: what the calls were spent on, kept over restarts
+
+    /// The file that keeps each key's "spent on" list for the day (next to the app's data), so the
+    /// breakdown survives a restart. Nil: kept in memory only.
+    nonisolated(unsafe) public static var spentFile: URL?
+    private static let fileLock = NSLock()
+
+    /// Day and list for one key hash: {"<hash>": {"day": "2026-12-08", "spent": {...}}}.
+    static func loadSpent(_ hash: String, day: String) -> [String: Int] {
+        guard let f = spentFile else { return [:] }
+        return fileLock.withLock {
+            guard let d = try? Data(contentsOf: f),
+                  let all = try? JSONSerialization.jsonObject(with: d) as? [String: [String: Any]],
+                  let e = all[hash], e["day"] as? String == day else { return [:] }
+            return e["spent"] as? [String: Int] ?? [:]
+        }
+    }
+
+    static func saveSpent(_ hash: String, day: String, _ spent: [String: Int]) {
+        guard let f = spentFile else { return }
+        fileLock.withLock {
+            var all = ((try? Data(contentsOf: f)).flatMap { try? JSONSerialization.jsonObject(with: $0) as? [String: Any] }) ?? [:]
+            all[hash] = ["day": day, "spent": spent]
+            if let d = try? JSONSerialization.data(withJSONObject: all, options: [.sortedKeys]) { try? d.write(to: f, options: .atomic) }
+        }
+    }
+
+    private func spend(_ what: String, _ cost: Int) {
+        budget.spent[what, default: 0] += cost
+        if let keyHash { Self.saveSpent(keyHash, day: day, budget.spent) }
+    }
+
     // MARK: state
+
+    let keyHash: String?
 
     let transport: HTTPFetcher
     let maxActive: Int
@@ -95,7 +129,7 @@ public actor EODHDPlanner {
     private var nextSend = Date.distantPast
     private var pausedUntil = Date.distantPast
 
-    public init(transport: @escaping HTTPFetcher = HTTP.live, maxActive: Int = 6, perMinute: Int = 900,
+    public init(keyHash: String? = nil, transport: @escaping HTTPFetcher = HTTP.live, maxActive: Int = 6, perMinute: Int = 900,
                 reservePercent: Double = 10,
                 now: @escaping @Sendable () -> Date = { .now },
                 sleep: @escaping @Sendable (TimeInterval) async -> Void = { try? await Task.sleep(for: .seconds($0)) }) {
@@ -105,7 +139,9 @@ public actor EODHDPlanner {
         self.now = now
         self.sleep = sleep
         self.day = Self.dayKey(now())
+        self.keyHash = keyHash
         budget.reservePercent = reservePercent
+        if let keyHash { budget.spent = Self.loadSpent(keyHash, day: day) }
     }
 
     /// The fetcher to hand to the provider.
@@ -218,18 +254,18 @@ public actor EODHDPlanner {
         switch status {
         case 200..<300:
             budget.usedSince += cost
-            if cost > 0, let u = req.url { budget.spent[Self.purpose(u, priority), default: 0] += cost }
+            if cost > 0, let u = req.url { spend(Self.purpose(u, priority), cost) }
             if cost == 0, req.url?.path.hasSuffix("/user") == true { applyUser(data) }
         case 402:
             budget.exhausted = true
         case 429:
             budget.usedSince += cost
-            if cost > 0, let u = req.url { budget.spent[Self.purpose(u, priority), default: 0] += cost }
+            if cost > 0, let u = req.url { spend(Self.purpose(u, priority), cost) }
             pausedUntil = now().addingTimeInterval(60)
         default:
             if status >= 400 {
                 budget.usedSince += cost
-                if cost > 0, let u = req.url { budget.spent["refused requests", default: 0] += cost }
+                if cost > 0, req.url != nil { spend("refused requests", cost) }
             }
         }
         return (data, status)

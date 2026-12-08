@@ -289,7 +289,9 @@ struct BudgetBadge: View {
         if !b.spent.isEmpty {
             s += "\nSpent by this app today: " + b.spent.sorted { $0.value > $1.value }.map { "\($0.value) on \($0.key)" }.joined(separator: ", ") + "."
             let other = b.used - b.spent.values.reduce(0, +)
-            if other > 0 { s += " The other \(other) were used before the app started or elsewhere with the same key." }
+            if other > 0 { s += " The other \(other) were used before the app kept count today, or elsewhere with the same key." }
+        } else if b.used > 0 {
+            s += "\nThis app hasn't spent any of today's \(b.used.formatted()) calls since it started counting: they were used earlier, or elsewhere with the same key (e.g. another app or the website)."
         }
         return s
     }
