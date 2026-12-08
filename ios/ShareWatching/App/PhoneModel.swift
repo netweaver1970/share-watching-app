@@ -1,0 +1,330 @@
+// SPDX-License-Identifier: Apache-2.0
+// The iPhone and iPad app's state: the same AppData as the Mac (kept in step through the encrypted
+// data file, see PhoneSync), live quotes from the configured data providers, and exchange rates
+// for totals in the base currency. A read-mostly companion: what can be changed here is the
+// journal and this device's API keys.
+import Foundation
+import Observation
+import ShareWatchingCore
+
+@MainActor @Observable
+final class PhoneModel {
+    /// Everything synced. Each change is saved and synced a moment later.
+    var data: AppData {
+        didSet { scheduleSave() }
+    }
+    private(set) var quotes: [String: Quote] = [:]
+    /// Why prices can't be shown, by provider configuration id ("fx" for exchange rates).
+    private(set) var quoteErrors: [String: String] = [:]
+    private(set) var fx: FXTable?
+    private(set) var refreshing = false
+    /// Bumped when an API key changes, so views asking `hasKey` update.
+    private(set) var secretsRevision = 0
+
+    let store: AppDataStore
+    let secrets: any SecretStore
+    let cache: BarCache
+    /// The app's own folder (Application Support/ShareWatching): data.json, the sync state and base.
+    let folder: URL
+    @ObservationIgnored private(set) var sync: PhoneSync!
+    @ObservationIgnored private var providers: [String: any MarketDataProvider] = [:]
+    @ObservationIgnored private var saveTask: Task<Void, Never>?
+    /// Set while data from the sync is applied: saved, but not synced straight back.
+    @ObservationIgnored private var applyingSync = false
+
+    init(folder: URL? = nil, secrets: any SecretStore = KeychainStore(service: "com.sharewatching.ios")) {
+        let dir = folder ?? FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+            .appendingPathComponent("ShareWatching", isDirectory: true)
+        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        self.folder = dir
+        store = AppDataStore(directory: dir)
+        data = store.load()
+        self.secrets = secrets
+        cache = BarCache()
+        fx = Self.loadFXCache()
+        sync = PhoneSync(folder: dir, model: self)
+    }
+
+    /// Whether this device has data of its own yet (saved, or from a sync), rather than the demo start.
+    var hasLocalFile: Bool { FileManager.default.fileExists(atPath: store.url.path) }
+
+    private func scheduleSave() {
+        if applyingSync { try? store.save(data); return }
+        saveTask?.cancel()
+        saveTask = Task { [weak self] in
+            try? await Task.sleep(for: .milliseconds(400))
+            guard let self, !Task.isCancelled else { return }
+            self.saveNow()
+            self.sync.syncSoon()
+        }
+    }
+
+    func saveNow() {
+        saveTask?.cancel()
+        try? store.save(data)
+    }
+
+    /// Takes data from the sync without syncing it straight back.
+    func replaceFromSync(_ new: AppData) {
+        applyingSync = true
+        data = new
+        applyingSync = false
+        providers = [:]
+    }
+
+    // MARK: providers and keys
+
+    func config(_ id: String) -> ProviderConfiguration? { data.providers.first { $0.id == id } }
+
+    /// Where an instrument's prices come from: its price route when set, else its own provider.
+    func priceSource(_ inst: Instrument) -> (providerID: String, symbol: String) {
+        if let r = data.priceRoutes[inst.id], config(r.providerID) != nil { return (r.providerID, r.symbol) }
+        return (inst.providerID, inst.symbol)
+    }
+
+    func provider(_ configID: String) throws -> any MarketDataProvider {
+        if let p = providers[configID] { return p }
+        guard let c = config(configID) else { throw ProviderError.notConfigured("provider \(configID) was removed") }
+        if c.kind == ProviderRegistry.saxoPrices {
+            throw ProviderError.unsupported("Saxo prices need a broker sign-in, which is on the Mac only for now")
+        }
+        if c.kind == ProviderRegistry.command {
+            throw ProviderError.unsupported("“\(c.name)” runs a program on the Mac; it can't run on iPhone or iPad")
+        }
+        var cfg = c
+        if let f = data.planFeatures[configID] { cfg.values.merge(f.providerValues) { _, new in new } }
+        let p = try ProviderRegistry.shared.make(cfg, secrets: secrets)
+        providers[configID] = p
+        return p
+    }
+
+    /// The secret fields (API keys) of a provider: they stay on each device and are not synced.
+    func secretFields(_ c: ProviderConfiguration) -> [ProviderField] {
+        ProviderRegistry.shared.fields(for: c).filter(\.secret)
+    }
+
+    func hasKey(_ providerID: String, _ field: String) -> Bool {
+        _ = secretsRevision
+        return secrets.exists(account: providerID + "." + field)
+    }
+
+    func setKey(_ value: String, providerID: String, field: String) {
+        secrets.set(value.trimmingCharacters(in: .whitespacesAndNewlines), account: providerID + "." + field)
+        secretsRevision += 1
+        providers[providerID] = nil
+        quoteErrors[providerID] = nil
+    }
+
+    /// Providers the watchlists and holdings get their prices from.
+    var providersInUse: [ProviderConfiguration] {
+        let ids = Set(knownInstruments.map { priceSource($0).providerID })
+        return data.providers.filter { ids.contains($0.id) }
+    }
+
+    /// A provider whose required key is missing on this device.
+    func missingKey(_ c: ProviderConfiguration) -> ProviderField? {
+        secretFields(c).first { !$0.optional && !hasKey(c.id, $0.key) }
+    }
+
+    // MARK: instruments and quotes
+
+    var allItems: [WatchItem] { data.watchlists.flatMap(\.items) }
+
+    var knownInstruments: [Instrument] {
+        var seen = Set<String>(), out: [Instrument] = []
+        for i in allItems.map(\.instrument) + data.transactions.map(\.instrument) where !i.isCash && seen.insert(i.id).inserted {
+            out.append(i)
+        }
+        return out
+    }
+
+    func instrument(_ id: String) -> Instrument? { knownInstruments.first { $0.id == id } }
+
+    /// Why an instrument has no price here, if it has none.
+    func priceProblem(_ inst: Instrument) -> String? {
+        let pid = priceSource(inst).providerID
+        if quotes[inst.id] != nil { return nil }
+        return quoteErrors[pid]
+    }
+
+    /// Latest quotes for everything in the watchlists and the portfolio, one request per provider.
+    func refreshQuotes() async {
+        guard !refreshing else { return }
+        refreshing = true
+        defer { refreshing = false }
+        async let rates: Void = refreshFX()
+        var byProvider: [String: [Instrument]] = [:]
+        for i in knownInstruments { byProvider[priceSource(i).providerID, default: []].append(i) }
+        await withTaskGroup(of: (String, [Instrument], Result<[Quote], Error>).self) { group in
+            for (pid, insts) in byProvider {
+                let p: any MarketDataProvider
+                do { p = try provider(pid) } catch {
+                    quoteErrors[pid] = Self.explain(error, config(pid))
+                    continue
+                }
+                let asked = insts.map { priceSource($0).symbol }
+                group.addTask {
+                    let r: Result<[Quote], Error>
+                    do { r = .success(try await p.quotes(for: asked)) }
+                    catch { r = .failure(error) }
+                    return (pid, insts, r)
+                }
+            }
+            for await (pid, insts, result) in group {
+                switch result {
+                case .success(let qs):
+                    quoteErrors[pid] = nil
+                    for q in qs {
+                        if let inst = insts.first(where: { priceSource($0).symbol.caseInsensitiveCompare(q.symbol) == .orderedSame })
+                            ?? (insts.count == 1 ? insts.first : nil) {
+                            quotes[inst.id] = q
+                        }
+                    }
+                case .failure(let e):
+                    quoteErrors[pid] = Self.explain(e, config(pid))
+                }
+            }
+        }
+        await rates
+    }
+
+    static func explain(_ e: Error, _ c: ProviderConfiguration?) -> String {
+        let name = c?.name ?? "The data provider"
+        if case .notConfigured? = e as? ProviderError {
+            return "\(name): no API key on this device. Keys aren't synced; add it under Sync & Keys."
+        }
+        return "\(name): \(e.localizedDescription)"
+    }
+
+    /// Daily bars (cached) for the chart and its context numbers.
+    func bars(for inst: Instrument, interval: BarInterval = .d1) async throws -> [Bar] {
+        let src = priceSource(inst)
+        let p = try provider(src.providerID)
+        let range = DateInterval(start: .now.addingTimeInterval(-interval.defaultLookback), end: .now)
+        return try await cache.bars(provider: p, symbol: src.symbol, interval: interval, range: range)
+    }
+
+    // MARK: currencies
+
+    var baseSign: String { Currencies.symbol(data.baseCurrency) }
+
+    func fxFactor(_ currency: String, on date: Date? = nil) -> Double? {
+        if currency.isEmpty { return 1 }
+        let a = Currencies.major(currency), b = Currencies.major(data.baseCurrency)
+        if a.code == b.code { return a.factor / b.factor }
+        guard data.convertCurrencies else { return nil }
+        return fx?.factor(from: currency, to: data.baseCurrency, on: date)
+    }
+
+    func toBase(_ amount: Double, _ currency: String, on date: Date? = nil) -> Double? {
+        fxFactor(currency, on: date).map { amount * $0 }
+    }
+
+    static var fxCacheURL: URL {
+        FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0].appendingPathComponent("ShareWatching/fx.json")
+    }
+
+    static func loadFXCache() -> FXTable? {
+        try? JSONDecoder.app.decode(FXTable.self, from: Data(contentsOf: fxCacheURL))
+    }
+
+    /// ECB rates: the history once (trades are converted at their date), then the daily file.
+    func refreshFX() async {
+        let foreign = knownInstruments.contains { !$0.currency.isEmpty && Currencies.major($0.currency).code != Currencies.major(data.baseCurrency).code }
+        guard foreign, data.convertCurrencies else { return }
+        let now = Date.now
+        let needHistory = fx == nil || (fx?.days.count ?? 0) < 1_000 || now.timeIntervalSince(fx!.fetched) > 7 * 86_400
+        guard needHistory || now.timeIntervalSince(fx!.fetched) > 6 * 3_600 else { return }
+        do {
+            let fresh = try await ECBRates.fetch(needHistory ? ECBRates.history : ECBRates.daily)
+            let table = needHistory ? fresh : (fx ?? FXTable()).merged(fresh)
+            fx = table
+            quoteErrors["fx"] = nil
+            try? FileManager.default.createDirectory(at: Self.fxCacheURL.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try? JSONEncoder.app.encode(table).write(to: Self.fxCacheURL, options: .atomic)
+        } catch {
+            quoteErrors["fx"] = "Exchange rates (ECB): \(error.localizedDescription)"
+        }
+    }
+
+    // MARK: portfolio
+
+    /// Fees are in the base (account) currency: how to bring them to a listing's units.
+    var feeCurrency: PortfolioMath.FeeCurrency {
+        let base = data.baseCurrency, table = data.convertCurrencies ? fx : nil
+        return PortfolioMath.FeeCurrency(account: base) { to, date in
+            let a = Currencies.major(base), b = Currencies.major(to)
+            if a.code == b.code { return a.factor / b.factor }
+            return table?.factor(from: base, to: to, on: date)
+        }
+    }
+
+    /// Positions in each listing's own currency.
+    var ledger: Result<Ledger, Error> {
+        Result { try PortfolioMath.ledger(data.transactions, method: data.costMethod, fees: feeCurrency) }
+    }
+
+    /// The same with every trade converted to the base currency at its date (costs in the base).
+    var baseLedger: Result<Ledger, Error> {
+        let target = Currencies.major(data.baseCurrency).code
+        let foreign = data.transactions.contains { !$0.instrument.currency.isEmpty && Currencies.major($0.instrument.currency).code != target }
+        guard foreign, let fx, data.convertCurrencies else { return ledger }
+        let c = PortfolioMath.converted(data.transactions, to: data.baseCurrency, fx: fx, feesIn: data.baseCurrency)
+        return Result { try PortfolioMath.ledger(c.trades, method: data.costMethod) }
+    }
+
+    struct Holding: Identifiable {
+        var position: Position
+        var price: Double?
+        var quote: Quote?
+        /// In the base currency: today's value (nil without a price or rate) and what it cost.
+        var value: Double?
+        var cost: Double
+        var id: String { position.id }
+        var gain: Double? { value.map { $0 - cost } }
+        var gainPercent: Double? { cost > 0 ? gain.map { $0 / cost * 100 } : nil }
+    }
+
+    struct Summary {
+        var holdings: [Holding]
+        /// Cash per currency, and all of it in the base currency (nil when a rate is missing).
+        var cash: [(currency: String, amount: Double)]
+        var total: Double
+        var cost: Double
+        var unpriced: Int
+        var error: String?
+    }
+
+    var summary: Summary {
+        let l: Ledger
+        switch ledger {
+        case .success(let x): l = x
+        case .failure(let e): return Summary(holdings: [], cash: [], total: 0, cost: 0, unpriced: 0, error: e.localizedDescription)
+        }
+        let baseCosts: [String: Double] = (try? baseLedger.get()).map { Dictionary(uniqueKeysWithValues: $0.positions.map { ($0.id, $0.costBasis) }) } ?? [:]
+        var holdings: [Holding] = []
+        var total = 0.0, cost = 0.0, unpriced = 0
+        for p in l.positions where p.quantity > 0.000_000_1 && !p.instrument.isCash {
+            let q = quotes[p.id]
+            let value = p.marketValue(q?.price).flatMap { toBase($0, p.instrument.currency) }
+            let c = baseCosts[p.id] ?? toBase(p.costBasis, p.instrument.currency) ?? p.costBasis
+            holdings.append(Holding(position: p, price: q?.price, quote: q, value: value, cost: c))
+            cost += c
+            if let value { total += value } else { total += c; unpriced += 1 }
+        }
+        let cash = l.cash.filter { abs($0.value) > 0.005 }.sorted { $0.key < $1.key }.map { (currency: $0.key, amount: $0.value) }
+        for c in cash { total += toBase(c.amount, c.currency) ?? 0 }
+        holdings.sort { ($0.value ?? $0.cost) > ($1.value ?? $1.cost) }
+        return Summary(holdings: holdings, cash: cash, total: total, cost: cost, unpriced: unpriced, error: nil)
+    }
+
+    func position(_ id: String) -> Position? {
+        (try? ledger.get())?.positions.first { $0.id == id && $0.quantity > 0 }
+    }
+
+    // MARK: journal
+
+    func addJournal(_ e: JournalEntry) {
+        data.journal.insert(e, at: 0)
+    }
+}
