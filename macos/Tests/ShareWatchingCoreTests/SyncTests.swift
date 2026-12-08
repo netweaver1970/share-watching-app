@@ -42,6 +42,17 @@ private func json(_ s: String) -> JSONValue { try! JSONDecoder().decode(JSONValu
         #expect(r.merged == json(#"{"t":[{"id":"b"},{"id":"a"}],"tags":["y","x"]}"#))
     }
 
+    @Test func joiningDoesNotDoubleWhatBothSidesHaveUnderOtherIDs() {
+        let r = SyncMerge.merge(base: nil, local: json(#"{"w":[{"id":"L","name":"Watchlist","items":[]},{"id":"L2","name":"Mine","items":[]}]}"#),
+                                remote: json(#"{"w":[{"id":"R","name":"Watchlist","items":[]}]}"#))
+        #expect(r.merged == json(#"{"w":[{"id":"R","name":"Watchlist","items":[]},{"id":"L2","name":"Mine","items":[]}]}"#))
+        // With a common base, a copy is a deliberate new item and stays.
+        let base = json(#"{"w":[{"id":"R","name":"Watchlist","items":[]}]}"#)
+        let r2 = SyncMerge.merge(base: base, local: json(#"{"w":[{"id":"R","name":"Watchlist","items":[]},{"id":"C","name":"Watchlist","items":[]}]}"#),
+                                 remote: base)
+        #expect(r2.merged["w"] == json(#"[{"id":"R","name":"Watchlist","items":[]},{"id":"C","name":"Watchlist","items":[]}]"#))
+    }
+
     @Test func watchItemsAreKnownByTheirInstrument() {
         let i = { (s: String) in #"{"instrument":{"providerID":"saxo","symbol":"\#(s)"}}"# }
         let base = json("[\(i("A"))]")
@@ -134,6 +145,7 @@ final class MemorySecrets: SecretStore, @unchecked Sendable {
         let p1 = try await phone.sync(local: encode(phoneData))
         phoneData = decode(try #require(p1.data))
         #expect(phoneData.journal.map(\.why) == ["mac 1"])
+        #expect(phoneData.watchlists.count == 1)   // both started with a starter watchlist: one, not two
 
         // Each adds one; both end with both.
         phoneData.journal.insert(JournalEntry(kind: .note, instrument: nil, price: nil, why: "phone"), at: 0)

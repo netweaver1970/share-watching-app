@@ -130,6 +130,13 @@ public enum SyncMerge {
         }
     }
 
+    /// An object without its id (nil for anything else), to tell copies made on two devices apart from new items.
+    static func withoutID(_ v: JSONValue) -> JSONValue? {
+        guard case .object(var o) = v, o["id"] != nil else { return nil }
+        o["id"] = nil
+        return o.isEmpty ? nil : .object(o)
+    }
+
     /// Lists whose elements have an identity are merged element by element, in this side's order
     /// with the other side's additions where they stood; other lists can't be (nil).
     static func arrays(_ base: [JSONValue]?, _ l: [JSONValue], _ r: [JSONValue], path: String, conflicts: inout [String]) -> [JSONValue]? {
@@ -141,7 +148,14 @@ public enum SyncMerge {
             }
             return out
         }
-        guard let lk = keyed(l), let rk = keyed(r) else { return nil }
+        guard var lk = keyed(l), let rk = keyed(r) else { return nil }
+        if base == nil {
+            // Joining: nothing in common yet. What this side has that the other has too, under
+            // another id (the starter watchlist each device made, a CSV imported on both), is one.
+            let remoteContent = Set(rk.compactMap { withoutID($0.1) })
+            let remoteIDs = Set(rk.map(\.0))
+            lk.removeAll { !remoteIDs.contains($0.0) && withoutID($0.1).map(remoteContent.contains) == true }
+        }
         let bk = base.flatMap(keyed)
         let bMap = Dictionary(uniqueKeysWithValues: bk ?? [])
         let lMap = Dictionary(uniqueKeysWithValues: lk), rMap = Dictionary(uniqueKeysWithValues: rk)

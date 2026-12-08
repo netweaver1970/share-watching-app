@@ -98,7 +98,7 @@ struct SyncSettings: View {
         let p = NSSavePanel()
         p.title = "Create a Data File"
         p.message = "Choose a folder your sync app shares, for example Google Drive, OneDrive, Proton Drive or iCloud Drive."
-        p.nameFieldStringValue = "Share Watching.swdata"
+        p.nameFieldStringValue = "Share Watching"
         p.allowedContentTypes = [Self.fileType]
         p.canCreateDirectories = true
         return p.runModal() == .OK ? p.url : nil
