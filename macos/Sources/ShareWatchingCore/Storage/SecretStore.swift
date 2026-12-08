@@ -30,9 +30,12 @@ public struct KeychainStore: SecretStore {
         q[kSecReturnData as String] = true
         q[kSecMatchLimit as String] = kSecMatchLimitOne
         var out: CFTypeRef?
-        guard SecItemCopyMatching(q as CFDictionary, &out) == errSecSuccess, let d = out as? Data else { return nil }
+        guard SecItemCopyMatching(q as CFDictionary, &out) == errSecSuccess, let d = out as? Data, !d.isEmpty else { return nil }
         return String(data: d, encoding: .utf8)
     }
+
+    /// Marks an item emptied because macOS would not delete it (see `set`).
+    static let removedMark = Data("removed".utf8)
 
     /// Asks for attributes only: macOS does not prompt for that.
     public func exists(account: String) -> Bool {
@@ -40,17 +43,23 @@ public struct KeychainStore: SecretStore {
         q[kSecReturnAttributes as String] = true
         q[kSecMatchLimit as String] = kSecMatchLimitOne
         var out: CFTypeRef?
-        return SecItemCopyMatching(q as CFDictionary, &out) == errSecSuccess
+        guard SecItemCopyMatching(q as CFDictionary, &out) == errSecSuccess else { return false }
+        return (out as? [String: Any])?[kSecAttrGeneric as String] as? Data != Self.removedMark
     }
 
     @discardableResult public func set(_ value: String?, account: String) -> Bool {
         guard let value, !value.isEmpty else {
             let s = SecItemDelete(base(account) as CFDictionary)
-            return s == errSecSuccess || s == errSecItemNotFound
+            if s == errSecSuccess || s == errSecItemNotFound { return true }
+            // macOS may refuse to delete an item an earlier build of the app made, while still
+            // letting this one change it: empty it and mark it removed instead.
+            return SecItemUpdate(base(account) as CFDictionary,
+                                 [kSecValueData as String: Data(), kSecAttrGeneric as String: Self.removedMark] as CFDictionary) == errSecSuccess
         }
         // Update in place, so the item keeps the access the user already granted.
         let data = Data(value.utf8)
-        let s = SecItemUpdate(base(account) as CFDictionary, [kSecValueData as String: data] as CFDictionary)
+        let s = SecItemUpdate(base(account) as CFDictionary,
+                              [kSecValueData as String: data, kSecAttrGeneric as String: Data()] as CFDictionary)
         if s == errSecSuccess { return true }
         guard s == errSecItemNotFound else { return false }
         var q = base(account)

@@ -70,6 +70,7 @@ struct BrokerEditor: View {
     @State private var result: (ok: Bool, text: String)?
     @State private var busy = false
     @State private var signedIn: Bool?
+    @State private var signOutFailed = false
     @State private var signInTask: Task<Void, Never>?
 
     var kind: BrokerKind? { BrokerRegistry.shared.kind(config.kind) }
@@ -189,8 +190,12 @@ struct BrokerEditor: View {
                     Button("Sign In in the Browser…") { signInTask = Task { await signIn() } }
                         .disabled(busy || (kind?.signInRequires ?? []).contains { (config.values[$0] ?? "").isEmpty })
                         .help(missingForSignIn.isEmpty ? "" : "Fill in " + missingForSignIn.joined(separator: ", ") + " first")
-                    if signedIn == true { Button("Sign Out") { Task { await model.signOut(broker: config.id); await refreshSignedIn() } } }
+                    if signedIn == true { Button("Sign Out") { Task { await signOut() } } }
                 }
+            }
+            if signOutFailed && signedIn == true {
+                Label("Still signed in: the Keychain kept the session. Open Keychain Access, delete the item “\(config.secretAccount("session"))” or “\(config.secretAccount("session.live"))”, and look again.", systemImage: "exclamationmark.triangle.fill")
+                    .font(.caption).foregroundStyle(.orange).fixedSize(horizontal: false, vertical: true)
             }
             if let w = redirectWarning {
                 Label(w, systemImage: "exclamationmark.triangle.fill").font(.caption).foregroundStyle(.orange)
@@ -219,6 +224,12 @@ struct BrokerEditor: View {
         guard let v = drafts[key]?.trimmingCharacters(in: .whitespacesAndNewlines), !v.isEmpty else { return }
         model.setBrokerSecret(v, field: key, broker: config.id)
         drafts[key] = nil
+    }
+
+    func signOut() async {
+        await model.signOut(broker: config.id)
+        await refreshSignedIn()
+        signOutFailed = signedIn == true
     }
 
     func refreshSignedIn() async {
