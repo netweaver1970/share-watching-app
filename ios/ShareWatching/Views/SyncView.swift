@@ -193,7 +193,7 @@ struct KeysSection: View {
             ForEach(used) { c in
                 let fields = model.secretFields(c)
                 if c.kind == ProviderRegistry.saxoPrices {
-                    SaxoRow(config: c)
+                    SignInRow(title: c.name, brokerID: model.data.saxoPriceConnection(c)?.id)
                 } else if c.kind == ProviderRegistry.command {
                     LabeledContent(c.name) { Text("Mac only").foregroundStyle(.secondary) }
                 } else if fields.isEmpty {

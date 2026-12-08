@@ -4,7 +4,7 @@ import ShareWatchingCore
 import SwiftUI
 
 enum Page: Hashable {
-    case portfolio, watchlist(UUID), journal, sync
+    case portfolio, watchlist(UUID), journal, trade, sync
 }
 
 /// An instrument to open a chart of (by Instrument.id).
@@ -27,6 +27,7 @@ struct ContentView: View {
                         Label(w.name, systemImage: "list.bullet").tag(Page.watchlist(w.id))
                     }
                     Label("Journal", systemImage: "book.closed").tag(Page.journal)
+                    Label("Trade", systemImage: "arrow.left.arrow.right").tag(Page.trade)
                 }
                 Section {
                     Button { page = .watchlist(model.data.newWatchlist()) } label: {
@@ -50,6 +51,7 @@ struct ContentView: View {
                     case .portfolio: PortfolioView()
                     case .watchlist(let id): WatchlistView(id: id)
                     case .journal: JournalView()
+                    case .trade: TradeView()
                     case .sync: SyncView()
                     }
                 }
@@ -64,6 +66,8 @@ struct ContentView: View {
         .task {
             // Start on the portfolio once there is data; on the sync page until then.
             if page == nil { page = sync.isOn ? .portfolio : .sync }
+            // Open orders this device placed are followed while the app runs.
+            model.desk.watchOrders()
             await model.refreshQuotes()
         }
     }
@@ -97,6 +101,19 @@ struct RefreshAll: ViewModifier {
 
 extension View {
     func refreshesAll() -> some View { modifier(RefreshAll()) }
+
+    /// A Done key above the keyboard (the number pad has no return key), and scrolling closes it.
+    func keyboardDoneButton() -> some View {
+        scrollDismissesKeyboard(.interactively)
+            .toolbar {
+                ToolbarItemGroup(placement: .keyboard) {
+                    Spacer()
+                    Button("Done") {
+                        UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
+                    }
+                }
+            }
+    }
 }
 
 /// Price problems (no key on this device, a provider error), with the way to fix them.
@@ -130,6 +147,11 @@ enum Fmt {
         guard let v else { return "–" }
         let d = v >= 1_000 ? 2 : v >= 1 ? 2 : 4
         return v.formatted(.number.precision(.fractionLength(d)))
+    }
+
+    /// An amount with 2 decimals (fees in euro).
+    static func amount(_ v: Double) -> String {
+        v.formatted(.number.precision(.fractionLength(2)))
     }
 
     static func percent(_ v: Double?, signed: Bool = true) -> String {

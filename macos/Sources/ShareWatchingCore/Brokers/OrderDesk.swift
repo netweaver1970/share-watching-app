@@ -45,9 +45,17 @@ public final class OrderDesk {
     public var sendingOrder: UUID?
     @ObservationIgnored public var orderAsked: [UUID: Date] = [:]
 
-    public init(host: (any OrderDeskHost)? = nil) {
+    /// This device, for the orders it places and follows (nil: the Mac).
+    public let device: String?
+
+    public init(host: (any OrderDeskHost)? = nil, device: String? = nil) {
         self.host = host
+        self.device = device
     }
+
+    /// Whether this device follows an order: the one that placed it asks the broker and books its
+    /// fills (two devices would each book the same fill).
+    public func follows(_ o: BrokerOrder) -> Bool { o.placedOn == device }
 
     private var data: AppData {
         get { host?.data ?? AppData.initial }
@@ -76,6 +84,38 @@ public final class OrderDesk {
 
     /// Forgets a built broker: the next use builds it again from its configuration.
     public func rebuild(_ id: String) { brokerInstances[id] = nil }
+
+    /// Adds a broker configuration or changes one. The built broker is made again only when what
+    /// it is built from changes (not for the Portfolio switch).
+    public func updateBroker(_ c: BrokerConfiguration) {
+        if let i = data.brokers.firstIndex(where: { $0.id == c.id }) {
+            guard data.brokers[i] != c else { return }
+            let old = data.brokers[i]
+            data.brokers[i] = c
+            if old.kind != c.kind || old.values != c.values || old.name != c.name { brokerInstances[c.id] = nil }
+        } else {
+            data.brokers.append(c)
+            brokerInstances[c.id] = nil
+        }
+    }
+
+    /// Adds a broker of a kind (or a preset); practice money is not booked in the Portfolio by default.
+    @discardableResult
+    public func addBroker(kind: String, preset: BrokerConfiguration? = nil) -> String {
+        var c = preset ?? BrokerConfiguration(kind: kind, name: BrokerRegistry.shared.kind(kind)?.name ?? kind)
+        // Every broker added from a preset gets its own id: the secrets and order history of one
+        // removed earlier (orders stay as history under its id) don't attach to the new one.
+        if preset != nil { c.id = UUID().uuidString }
+        c.addToPortfolio = !isPractice(c)
+        updateBroker(c)
+        if data.activeBrokerID == nil { data.activeBrokerID = c.id }
+        return c.id
+    }
+
+    /// Whether a configuration trades practice money (built to ask, as it depends on its settings).
+    public func isPractice(_ c: BrokerConfiguration) -> Bool {
+        (try? BrokerRegistry.shared.make(c, context: brokerContext()))?.capabilities.practice ?? true
+    }
 
     /// The tariff the app estimates a broker's costs with.
     public func tariff(for c: BrokerConfiguration) -> BrokerTariff {
@@ -194,8 +234,9 @@ public final class OrderDesk {
         try validate(r, broker: c, capabilities: b.capabilities)
         placingOrder = true
         defer { placingOrder = false }
-        let o = BrokerOrder(brokerID: c.id, brokerName: c.name, practice: b.capabilities.practice, request: r, status: .unknown,
+        var o = BrokerOrder(brokerID: c.id, brokerName: c.name, practice: b.capabilities.practice, request: r, status: .unknown,
                             message: "Sending to \(c.name)…", book: c.addToPortfolio)
+        o.placedOn = device
         data.brokerOrders.insert(o, at: 0)
         sendingOrder = o.id
         defer { sendingOrder = nil }
@@ -242,7 +283,7 @@ public final class OrderDesk {
     /// Whether to ask a broker about an order now: every time while it is working, at most once a
     /// minute while its state is unknown, and no more after a day of not knowing.
     public func shouldAsk(_ o: BrokerOrder, now: Date = .now) -> Bool {
-        guard o.status.isOpen, o.status != .ticket, o.id != sendingOrder else { return false }
+        guard o.status.isOpen, o.status != .ticket, o.id != sendingOrder, follows(o) else { return false }
         guard o.status == .unknown else { return true }
         if now.timeIntervalSince(o.updated) > 86_400 { return false }
         return orderAsked[o.id].map { now.timeIntervalSince($0) >= 60 } ?? true
@@ -250,7 +291,7 @@ public final class OrderDesk {
 
     /// Asks the brokers about their open orders and books what filled.
     public func refreshOrders(force: Bool = false) async {
-        for o in data.brokerOrders where force ? (o.status.isOpen && o.status != .ticket && o.id != sendingOrder) : shouldAsk(o) {
+        for o in data.brokerOrders where force ? (o.status.isOpen && o.status != .ticket && o.id != sendingOrder && follows(o)) : shouldAsk(o) {
             guard let b = try? broker(o.brokerID), b.capabilities.placesOrders else { continue }
             // An order placed with practice money is never asked about at the real-money side, nor the reverse.
             guard b.capabilities.practice == o.practice else {
@@ -291,7 +332,7 @@ public final class OrderDesk {
     public var followsOpenOrders: Bool {
         let now = Date.now
         return data.brokerOrders.contains { o in
-            o.status.isOpen && o.status != .ticket && !(o.status == .unknown && now.timeIntervalSince(o.updated) > 86_400)
+            o.status.isOpen && o.status != .ticket && follows(o) && !(o.status == .unknown && now.timeIntervalSince(o.updated) > 86_400)
                 && (try? broker(o.brokerID))?.capabilities.placesOrders == true
         }
     }

@@ -171,6 +171,9 @@ public struct BrokerOrder: Codable, Hashable, Identifiable, Sendable {
     public var book: Bool
     /// Taken off the list (it still counts for practice cash and holdings).
     public var hidden: Bool
+    /// The device that placed it, and so follows it and books its fills (nil: the Mac). Only one
+    /// device asks the broker, or two would each book the same fill.
+    public var placedOn: String?
 
     public init(id: UUID = UUID(), brokerID: String, brokerName: String, practice: Bool, request: OrderRequest,
                 brokerOrderID: String? = nil, status: OrderStatus, created: Date = .now, fills: [OrderFill] = [],
@@ -192,7 +195,7 @@ public struct BrokerOrder: Codable, Hashable, Identifiable, Sendable {
     }
 
     enum CodingKeys: String, CodingKey {
-        case id, brokerID, brokerName, practice, request, brokerOrderID, status, created, updated, fills, message, tradeIDs, book, hidden
+        case id, brokerID, brokerName, practice, request, brokerOrderID, status, created, updated, fills, message, tradeIDs, book, hidden, placedOn
     }
 
     /// Tolerant: a status this version doesn't know reads as unknown, later fields as their defaults.
@@ -212,6 +215,7 @@ public struct BrokerOrder: Codable, Hashable, Identifiable, Sendable {
         tradeIDs = (try? c.decodeIfPresent([UUID].self, forKey: .tradeIDs)) ?? []
         book = try c.decodeIfPresent(Bool.self, forKey: .book) ?? false
         hidden = try c.decodeIfPresent(Bool.self, forKey: .hidden) ?? false
+        placedOn = try c.decodeIfPresent(String.self, forKey: .placedOn)
     }
 
     public var filledQuantity: Double { fills.map(\.quantity).reduce(0, +) }

@@ -14,6 +14,7 @@ struct ChartView: View {
     @State private var loading = true
     @State private var writing = false
     @State private var recording: Trade?
+    @State private var trading: TicketStart?
 
     var body: some View {
         if let inst = model.instrument(instrumentID) {
@@ -46,6 +47,19 @@ struct ChartView: View {
             }
             if let ctx { ContextSection(ctx: ctx, currency: inst.currency) }
             if let p = model.position(inst.id) { PositionSection(p: p, price: q?.price ?? bars.last?.close) }
+            if !model.data.brokers.isEmpty {
+                let orders = model.data.brokerOrders.filter { $0.request.instrument.id == inst.id && !$0.hidden }
+                Section("Trade") {
+                    HStack {
+                        Button { trading = TicketStart(instrument: inst, side: .buy) } label: { Text("Buy…").frame(maxWidth: .infinity) }
+                        Button { trading = TicketStart(instrument: inst, side: .sell) } label: { Text("Sell…").frame(maxWidth: .infinity) }
+                    }
+                    .buttonStyle(.bordered)
+                    ForEach(orders.prefix(5)) { o in
+                        NavigationLink { OrderDetailView(id: o.id) } label: { OrderRow(order: o) }
+                    }
+                }
+            }
             Section {
                 Button { recording = model.data.newTransaction(inst, price: q?.price) } label: {
                     Label("Record a Transaction…", systemImage: "plus.circle")
@@ -68,6 +82,7 @@ struct ChartView: View {
         }
         .sheet(isPresented: $writing) { NewJournalEntry(preset: inst) }
         .sheet(item: $recording) { TransactionEditorSheet(transaction: $0) }
+        .sheet(item: $trading) { OrderTicketSheet(start: $0) }
     }
 
     func load(_ inst: Instrument) async {

@@ -184,6 +184,7 @@ struct TransactionEditorSheet: View {
                     }
                 }
             }
+            .keyboardDoneButton()
             .navigationTitle(isNew ? "New Transaction" : "Transaction")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {

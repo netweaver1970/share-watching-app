@@ -1,33 +1,37 @@
 // SPDX-License-Identifier: Apache-2.0
-// Signing in to Saxo on this iPhone or iPad, for Saxo prices. Saxo's sign-in page opens in a
+// Signing in to Saxo on this iPhone or iPad, for Saxo prices and orders. Saxo's sign-in page opens in a
 // sheet; its redirect to http://localhost (the address the Mac uses too) is caught before it
 // loads, so the same developer.saxo app works here as on the Mac, with nothing to add.
 // The session is this device's own: Saxo replaces the refresh token on each use, so the Mac's
-// can't be shared. Prices only: no orders are placed from here.
+// can't be shared.
 import ShareWatchingCore
 import SwiftUI
 import WebKit
 
-/// The Saxo row under Data provider keys: signed in on this device or not.
-struct SaxoRow: View {
+/// A broker connection that signs in through its web page (Saxo): signed in on this device or not.
+/// Under Data provider keys for Saxo prices, and on the trade screen for its orders.
+struct SignInRow: View {
     @Environment(PhoneModel.self) private var model
-    let config: ProviderConfiguration
+    let title: String
+    /// The broker connection (nil: there is none).
+    let brokerID: String?
     @State private var signedIn: Bool?
     @State private var signingIn: SaxoSignIn?
     @State private var message: String?
 
+    var broker: (any BrowserSignIn)? { brokerID.flatMap { model.broker($0) as? any BrowserSignIn } }
+
     var body: some View {
-        let broker = model.saxoBroker(for: config)
         VStack(alignment: .leading, spacing: 4) {
             if broker == nil {
-                LabeledContent(config.name) { Text("No Saxo connection").foregroundStyle(.secondary) }
+                LabeledContent(title) { Text("No Saxo connection").foregroundStyle(.secondary) }
             } else {
-                LabeledContent(config.name) {
+                LabeledContent(title) {
                     switch signedIn {
                     case true?:
                         Menu {
                             Button("Sign Out on This Device", role: .destructive) {
-                                Task { await model.saxoSignOut(config); await check() }
+                                Task { if let brokerID { await model.signOut(broker: brokerID) }; await check() }
                             }
                         } label: {
                             Label("Signed in", systemImage: "checkmark.circle.fill").foregroundStyle(.green)
@@ -41,7 +45,7 @@ struct SaxoRow: View {
             }
             if let message { Text(message).font(.caption).foregroundStyle(.red) }
         }
-        .task(id: model.secretsRevision) { await check() }
+        .task(id: "\(model.secretsRevision)|\(brokerID ?? "")") { await check() }
         .sheet(item: $signingIn) { s in
             SaxoSignInSheet(signIn: s) { reply in
                 signingIn = nil
@@ -58,12 +62,12 @@ struct SaxoRow: View {
     }
 
     func check() async {
-        signedIn = await model.saxoBroker(for: config)?.isSignedIn() ?? false
+        signedIn = await broker?.isSignedIn() ?? false
     }
 
     func start() {
         message = nil
-        guard let b = model.saxoBroker(for: config) else { return }
+        guard let b = broker else { return }
         let state = UUID().uuidString
         do {
             let redirect = Self.loopback(b.redirectTemplate)
@@ -76,12 +80,13 @@ struct SaxoRow: View {
 
     /// The page's answer: the code is exchanged for this device's session.
     func finish(_ s: SaxoSignIn, _ reply: [String: String]?) async {
-        guard let reply, let b = model.saxoBroker(for: config) else { return }
+        guard let reply, let b = broker else { return }
+        let name = b.displayName
         do {
             // Only an answer to this sign-in counts (its state), an error included.
-            guard reply["state"] == s.state else { throw BrokerError.notSignedIn("Saxo: the answer did not match this sign-in") }
-            if let e = reply["error"] { throw BrokerError.notSignedIn("Saxo: \(reply["error_description"] ?? e)") }
-            guard let code = reply["code"] else { throw BrokerError.notSignedIn("Saxo: no code in the answer") }
+            guard reply["state"] == s.state else { throw BrokerError.notSignedIn("\(name): the answer did not match this sign-in") }
+            if let e = reply["error"] { throw BrokerError.notSignedIn("\(name): \(reply["error_description"] ?? e)") }
+            guard let code = reply["code"] else { throw BrokerError.notSignedIn("\(name): no code in the answer") }
             _ = try await b.completeSignIn(code: code, verifier: s.verifier, redirect: s.redirect)
             model.saxoSessionChanged()
         } catch let e as BrokerError {

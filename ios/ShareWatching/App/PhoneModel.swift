@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 // The iPhone and iPad app's state: the same AppData as the Mac (kept in step through the encrypted
 // data file, see PhoneSync), live quotes from the configured data providers, and exchange rates
-// for totals in the base currency. A companion: watchlists, the journal and this device's API
-// keys can be changed here.
+// for totals in the base currency, and orders through the shared order desk (the same code as the
+// Mac's trade screen).
 import Foundation
 import Observation
 import ShareWatchingCore
@@ -28,8 +28,18 @@ final class PhoneModel {
     let folder: URL
     @ObservationIgnored private(set) var sync: PhoneSync!
     @ObservationIgnored private var providers: [String: any MarketDataProvider] = [:]
-    @ObservationIgnored private var saxoBrokers: [String: SaxoBroker] = [:]
-    @ObservationIgnored private var saxoConfigs: [String: BrokerConfiguration] = [:]
+    /// The configuration each built broker was made from: one that changed (synced from the Mac) is built again.
+    @ObservationIgnored private var builtBrokers: [String: BrokerConfiguration] = [:]
+    /// Orders: checking, placing, following, booking. Shared with the Mac (Core).
+    @ObservationIgnored private(set) lazy var desk = OrderDesk(host: self, device: Self.deviceID)
+
+    /// This iPhone or iPad, for the orders it places (only the placing device follows an order).
+    static var deviceID: String {
+        if let id = UserDefaults.standard.string(forKey: "deviceID") { return id }
+        let id = "ios-" + UUID().uuidString
+        UserDefaults.standard.set(id, forKey: "deviceID")
+        return id
+    }
     @ObservationIgnored private var saveTask: Task<Void, Never>?
     /// Set while data from the sync is applied: saved, but not synced straight back.
     @ObservationIgnored private var applyingSync = false
@@ -108,18 +118,22 @@ final class PhoneModel {
         return p
     }
 
-    // MARK: Saxo sign-in (prices only)
+    // MARK: brokers and signing in
+
+    /// A broker built from its configuration, through the order desk: one instance serves both
+    /// prices and orders (Saxo replaces the refresh token on each use, so two would sign each
+    /// other out). Built again when its configuration changed.
+    func broker(_ id: String) -> (any Broker)? {
+        guard let c = data.brokers.first(where: { $0.id == id }) else { return nil }
+        if builtBrokers[id] != c { desk.rebuild(id); builtBrokers[id] = c }
+        return try? desk.broker(id)
+    }
 
     /// The Saxo connection behind a "Saxo Bank (prices)" provider, with this device's own session.
     /// The iPhone signs in by itself: Saxo replaces the refresh token on each use, so the Mac's
-    /// session can't be shared (it isn't synced, even with full sync). Prices only: no orders here.
+    /// session can't be shared (it isn't synced, even with full sync).
     func saxoBroker(for c: ProviderConfiguration) -> SaxoBroker? {
-        guard let conn = data.saxoPriceConnection(c) else { return nil }
-        if let b = saxoBrokers[conn.id], saxoConfigs[conn.id] == conn { return b }
-        guard let b = try? BrokerRegistry.shared.make(conn, context: BrokerContext(secrets: secrets)) as? SaxoBroker else { return nil }
-        saxoBrokers[conn.id] = b
-        saxoConfigs[conn.id] = conn
-        return b
+        data.saxoPriceConnection(c).flatMap { broker($0.id) as? SaxoBroker }
     }
 
     /// Signed in or out on this device: the providers are made again and prices asked.
@@ -130,8 +144,8 @@ final class PhoneModel {
         Task { await refreshQuotes() }
     }
 
-    func saxoSignOut(_ c: ProviderConfiguration) async {
-        await saxoBroker(for: c)?.signOut()
+    func signOut(broker id: String) async {
+        await (broker(id) as? any BrowserSignIn)?.signOut()
         saxoSessionChanged()
     }
 
@@ -406,5 +420,39 @@ final class PhoneModel {
 
     func addJournal(_ e: JournalEntry) {
         data.journal.insert(e, at: 0)
+    }
+}
+
+// MARK: trading
+
+extension PhoneModel: OrderDeskHost {
+    func latestPrice(_ inst: Instrument) -> Double? { quotes[inst.id]?.price }
+    func latestQuote(_ id: String) -> Quote? { quotes[id] }
+
+    /// Any currency to any other (e.g. to euro for fees); nil without a rate.
+    func convert(_ amount: Double, from: String, to: String, on date: Date?) -> Double? {
+        if from.isEmpty { return amount }
+        let a = Currencies.major(from), b = Currencies.major(to)
+        if a.code == b.code { return amount * a.factor / b.factor }
+        guard data.convertCurrencies else { return nil }
+        return fx?.factor(from: from, to: to, on: date).map { amount * $0 }
+    }
+
+    var portfolioPositions: [Position] { (try? ledger.get())?.positions ?? [] }
+
+    func holdingValues() -> [String: Double] {
+        Dictionary(summary.holdings.map { ($0.id, $0.value ?? $0.cost) }, uniquingKeysWith: +)
+    }
+
+    /// The per-ETF targets (the Mac also derives them from target groups).
+    var effectiveTargets: [String: Double] { data.targets }
+
+    /// The instrument's ISIN: the saved one, one in its name, or the data provider's (asked once).
+    func findISIN(_ inst: Instrument) async -> (isin: String, note: String?)? {
+        if let s = data.costInfo(for: inst).isin, !s.isEmpty { return (s, nil) }
+        if let n = ISIN.find(in: inst.name) { return (n, "From the instrument's name.") }
+        guard let p = try? provider(priceSource(inst).providerID),
+              let found = try? await p.isin(for: inst), ISIN.isValid(found) else { return nil }
+        return (found.uppercased(), "Found by \(config(priceSource(inst).providerID)?.name ?? p.displayName): check it on the broker's order screen.")
     }
 }

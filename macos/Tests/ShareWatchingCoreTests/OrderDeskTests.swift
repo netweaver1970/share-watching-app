@@ -66,3 +66,25 @@ import Testing
         #expect(desk.sellable(inst, broker: c, practice: true) == 2)
     }
 }
+
+extension OrderDeskTests {
+    /// Only the device that placed an order follows it: two would each book the same fill.
+    @Test func onlyThePlacingDeviceFollowsAnOrder() async throws {
+        let (host, phone, c) = setUp()
+        let phoneDesk = OrderDesk(host: host, device: "phone-1")
+        var r = request(qty: 1)
+        r.type = .limit
+        r.limitPrice = 50       // below the price: stays working
+        let o = try await phoneDesk.place(r, via: c)
+        #expect(o.status == .working && o.placedOn == "phone-1")
+        #expect(phoneDesk.shouldAsk(o) && phoneDesk.followsOpenOrders)
+        #expect(!phone.shouldAsk(o) && !phone.followsOpenOrders)   // the Mac's desk (no device)
+        host.price = 40
+        await phone.refreshOrders(force: true)
+        #expect(host.data.brokerOrders.first?.status == .working)   // not asked by the Mac
+        await phoneDesk.refreshOrders(force: true)
+        #expect(host.data.brokerOrders.first?.status == .filled)
+        #expect(host.data.transactions.count == 1)
+        phoneDesk.orderTask?.cancel()
+    }
+}

@@ -20,31 +20,11 @@ extension AppModel {
 
     func broker(_ id: String) throws -> any Broker { try desk.broker(id) }
 
-    func updateBroker(_ c: BrokerConfiguration) {
-        if let i = data.brokers.firstIndex(where: { $0.id == c.id }) {
-            guard data.brokers[i] != c else { return }
-            let old = data.brokers[i]
-            data.brokers[i] = c
-            // Rebuilt only when what it is built from changes (not for a name or the Portfolio switch).
-            if old.kind != c.kind || old.values != c.values || old.name != c.name { brokerInstances[c.id] = nil }
-        } else {
-            data.brokers.append(c)
-            brokerInstances[c.id] = nil
-        }
-    }
+    func updateBroker(_ c: BrokerConfiguration) { desk.updateBroker(c) }
 
     /// Adds a broker of a kind (or a preset); practice money is not booked in the Portfolio by default.
     @discardableResult
-    func addBroker(kind: String, preset: BrokerConfiguration? = nil) -> String {
-        var c = preset ?? BrokerConfiguration(kind: kind, name: BrokerRegistry.shared.kind(kind)?.name ?? kind)
-        // Every broker added from a preset gets its own id: the secrets and order history of one
-        // removed earlier (orders stay as history under its id) don't attach to the new one.
-        if preset != nil { c.id = UUID().uuidString }
-        c.addToPortfolio = !isPractice(c)
-        updateBroker(c)
-        if data.activeBrokerID == nil { data.activeBrokerID = c.id }
-        return c.id
-    }
+    func addBroker(kind: String, preset: BrokerConfiguration? = nil) -> String { desk.addBroker(kind: kind, preset: preset) }
 
     struct BrokerChoice: Identifiable {
         var name: String
@@ -81,10 +61,7 @@ extension AppModel {
         return out
     }
 
-    /// Whether a configuration trades practice money (built to ask, as it depends on its settings).
-    func isPractice(_ c: BrokerConfiguration) -> Bool {
-        (try? BrokerRegistry.shared.make(c, context: brokerContext()))?.capabilities.practice ?? true
-    }
+    func isPractice(_ c: BrokerConfiguration) -> Bool { desk.isPractice(c) }
 
     // MARK: banks and brokers
 
