@@ -14,7 +14,9 @@ What it does (v1):
   bookmark is kept), enter the passphrase (the derived key goes to the Keychain through
   `DataFileKeyStore`). Syncs at launch, when the app becomes active, after a change, on
   pull-to-refresh and every two minutes while open. Shows status and conflicts.
-  API keys are not synced: enter a key per device, or prices show as unavailable.
+  API keys stay in each device's Keychain unless full sync is on ("Also sync API keys",
+  the same setting as on the Mac); then they travel in the encrypted file, newest change
+  per key winning. They never go into `data.json` or `sync-base.json`.
 - **Portfolio** in the base currency (ECB rates for other listings).
 - **Watchlists** with quotes.
 - **Chart** per instrument (line or candles, 200-day average) with the context numbers
@@ -50,4 +52,5 @@ account signed in under Xcode › Settings › Accounts so Xcode can make the pr
   (made by `macos/scripts/icon/make-icons.sh`), copied into `AppIcon.appiconset/icon-1024.png`.
 - `scripts/DataFileTool`: a test tool that makes and reads data files with Core, for trying
   the sync without the Mac app. The passphrase comes from `SW_TEST_PASSPHRASE`; it never
-  touches the Keychain. Commands: `create`, `show`, `note`, `keyed`.
+  touches the Keychain. Commands: `create`, `show`, `note`, `keyed`, `fullsync on|off`, `setkey <account> <value>`
+  (made-up keys only: `show` prints them).
