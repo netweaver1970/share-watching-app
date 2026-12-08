@@ -1,22 +1,24 @@
 # Mac ↔ iPhone/iPad feature parity
 
-Inventory of 2026-12-08 (branch `macos-native`, after dd82f7a). Sources: `macos/Sources/ShareWatching/{Views,App}`
-and `ios/ShareWatching/{Views,App}`.
+Inventory of 2026-12-08 (branch `macos-native`, after dd82f7a), updated the same day for the gaps closed since:
+watchlist editing (638ce8e), the journal (edc5a53), transactions (086bb4a), charts (08d8940) and trading
+(d5e1e34, d883789). Sources: `macos/Sources/ShareWatching/{Views,App}` and `ios/ShareWatching/{Views,App}`.
 
 **Both** = on both apps (the iOS version may be simpler, noted). **Mac** = Mac only, could come to iOS.
 **Mac (n/a)** = can't, or makes no sense, on iOS (reason given). **iOS** = iOS only.
 
 Most Mac logic sits in `AppModel` (Mac app target, imports AppKit), not in `ShareWatchingCore`. The iOS
-app has its own `PhoneModel`. Closing a gap usually means first moving that logic into Core.
+app has its own `PhoneModel`. Closing a gap usually means first moving that logic into Core: watchlist
+editing, journal, transaction editing, chart computation and the order desk (`OrderDesk`) now live there.
 
 ## Watchlists and symbols
 
 | Feature | Where | Notes |
 |---|---|---|
-| Watchlists with live quotes, change % | Both | iOS: no "≈ base currency" line under foreign prices |
-| Add symbol (provider search, or typed as-is) | Mac | iOS says "Add symbols on the Mac" |
-| New / rename / delete watchlist, reorder, remove a symbol | Mac | |
-| Context menu per symbol: Buy/Sell, order costs, add alert, open in new window | Mac | Each depends on that feature reaching iOS |
+| Watchlists with live quotes, change %, ≈ base currency | Both | |
+| Add symbol (provider search, or typed as-is) | Both | iOS: not from a "command" provider |
+| New / rename / delete watchlist, reorder, remove a symbol | Both | |
+| Context menu per symbol: Buy/Sell, order costs, add alert, open in new window | Mac | iOS: Buy/Sell on the chart page |
 | Auto-refresh every N seconds | Mac | iOS refreshes on opening the app and on pull-to-refresh |
 | EODHD real-time stream (WebSocket) | Mac | Possible on iOS while the app is in front |
 | Price problems (no key, provider error) | Both | |
@@ -28,8 +30,8 @@ app has its own `PhoneModel`. Closing a gap usually means first moving that logi
 |---|---|---|
 | Total value, gain, holdings, cash in base currency (ECB FX) | Both | iOS: summary list, no realised gains |
 | Positions table (realised/unrealised, cost method) | Mac | |
-| Transactions: list, add, edit, delete, bank/broker per transaction | Mac | iOS: "Transactions are entered on the Mac" |
-| Import / export CSV | Mac | Possible on iOS (file importer, share sheet) |
+| Transactions: list, add, edit, delete, bank/broker per transaction | Both | iOS: also "Record a Transaction…" on the chart page |
+| Import / export CSV | Both | iOS: Files picker, share sheet |
 | Check for splits (provider) and add the ones picked | Mac | |
 | Allocation: groups, targets, what-if | Mac | |
 | Asset mix & risk, banks | Mac | |
@@ -40,15 +42,17 @@ app has its own `PhoneModel`. Closing a gap usually means first moving that logi
 
 | Feature | Where | Notes |
 |---|---|---|
-| Price chart, daily | Both | iOS: line or candles, 1M–Max, 200-day average |
-| Intraday intervals | Mac | |
-| All 10 chart styles (hollow, Heikin Ashi, Renko, Kagi…) | Mac | iOS: line and candles |
-| Indicators (overlays, sub-panes: volume, RSI, MACD…), indicator builder | Mac | iOS ignores the indicators in the synced chart settings |
-| Saved chart setups (per symbol / general) | Mac | Setups sync; iOS could at least show them |
-| Drawings with layers | Mac | Drawings sync; iOS doesn't show them |
-| Triggers ("A crosses B"), markers, scorecard | Mac | |
-| Trigger events list | Mac | |
-| Hover OHLC, zoom, scroll | Mac | iOS: none |
+| Price chart | Both | |
+| Intraday intervals | Both | The provider's own intervals, plus day, week, month |
+| All 10 chart styles (hollow, Heikin Ashi, Renko, Kagi…) | Both | |
+| Indicators (overlays, sub-panes: volume, RSI, MACD…) | Both | iOS shows the synced chart settings |
+| Indicator builder | Mac | iOS shows the indicators set up on the Mac |
+| Saved chart setups (per symbol / general) | Both | iOS uses the setup that applies; editing them is on the Mac |
+| Drawings with layers | Both | iOS shows them; drawing is on the Mac |
+| Triggers ("A crosses B"), markers, fills | Both | iOS shows them |
+| Trigger scorecard, trigger events list | Mac | |
+| Market-index overlay on a chart | Mac | Needs another instrument's bars; not on iOS yet |
+| Hover OHLC, zoom, scroll | Both | iOS: touch to read a bar, span picker; no pinch zoom |
 | Context: 52-week range, 200-day average, largest falls | Both | |
 | Your position on the chart page | iOS | Mac shows it in the Portfolio |
 | Trading-window badge (Europe and New York both open) | Mac | |
@@ -60,7 +64,7 @@ app has its own `PhoneModel`. Closing a gap usually means first moving that logi
 | Feature | Where | Notes |
 |---|---|---|
 | Journal: read, write a new entry | Both | |
-| Journal: edit, delete, look back (Done / Later), filter | Mac | iOS lists "Time to look back" but can't do it |
+| Journal: edit, delete, look back (Done / Later), filter | Both | |
 | Monthly plan (set up, orders due, log) and reminder | Mac | |
 | Advisor: the app's checks, preferences | Mac | |
 | Advisor: second opinion from a language model | Mac | Keys sync with full sync, so possible |
@@ -82,18 +86,19 @@ app has its own `PhoneModel`. Closing a gap usually means first moving that logi
 
 | Feature | Where | Notes |
 |---|---|---|
-| Order ticket: cost estimate, entry check, practice vs real money | Mac | |
-| Orders list, detail, cancel, executions to the portfolio | Mac | |
-| Practice (simulated) broker | Mac | Fills against the app's quotes: works on iOS |
-| Ticket broker (place it at the bank, record the execution) | Mac | Works on iOS |
-| Saxo order API | Mac | Possible on iOS with its own sign-in (refresh tokens rotate, never synced). Real orders: never in testing |
+| Order ticket: cost estimate, entry check, practice vs real money | Both | Same order desk (Core) and confirmation wording |
+| Orders list, detail, cancel, executions to the portfolio | Both | Each order is followed, and its fills booked, only by the device that placed it |
+| Practice (simulated) broker | Both | iOS can add one; other brokers are set up on the Mac |
+| Ticket broker (place it at the bank, record the execution) | Both | |
+| Saxo order API | Both | iOS signs in by itself (refresh tokens rotate, never synced); one Saxo connection serves prices and orders. Tested with practice money only |
+| Broker's own check of an order, accounts | Both | |
 
 ## Settings
 
 | Feature | Where | Notes |
 |---|---|---|
 | API keys for data providers | Both | iOS: Sync & Keys, providers in use only |
-| Saxo sign-in for prices | Both | Per device |
+| Saxo sign-in for prices and orders | Both | Per device |
 | Data providers: add, edit, remove (EODHD, custom HTTP, demo, Saxo prices) | Mac | |
 | "Command" data provider (runs a local program) | Mac (n/a) | iOS apps can't start other programs (no `Process`, sandbox). `CommandProvider.run` throws `unsupported` on iOS; such symbols show as unavailable there |
 | Brokers: connections, secrets, tariffs, add to portfolio | Mac | |
