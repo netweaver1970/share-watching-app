@@ -69,6 +69,8 @@ struct SyncSettings: View {
             Section("What is synced") {
                 Text("Everything you set up: watchlists, transactions, orders, plan, targets, alerts, journal, chart setups and drawings, banks and brokers. Not synced: API keys, broker sign-ins and passwords (they stay in each device's Keychain), price history (fetched again), and which chart windows are open.")
                     .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                Text("Encryption: ChaCha20-Poly1305 with a 256-bit key made from your passphrase (PBKDF2-SHA256, 600,000 rounds). Only symmetric encryption with 256-bit keys is used, which stays safe against quantum computers; there is no public-key part for them to break.")
+                    .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                 Text("Forget the passphrase and the file can't be opened by anyone, us included. Keep it in your password manager. Each device remembers the key in its Keychain, so you type it once per device.")
                     .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             }

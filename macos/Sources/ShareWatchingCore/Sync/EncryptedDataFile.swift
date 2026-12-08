@@ -4,6 +4,14 @@
 // your own WebDAV server) only ever holds something it can't read. Like a KeePassXC database:
 // one file, any place, the passphrase never leaves your devices.
 //
+// Quantum computers: the file uses no public-key cryptography (RSA, elliptic curves), which is
+// what Shor's algorithm breaks. Only symmetric primitives with 256-bit keys: ChaCha20-Poly1305
+// and PBKDF2-HMAC-SHA256. Grover's algorithm at best halves their strength, leaving 128 bits,
+// the level NIST treats as safe against quantum attacks (its category 5 is AES-256). A stolen
+// copy can't be "harvested now, decrypted later". The remaining weak point is a guessable
+// passphrase, quantum or not: hence the slow key derivation and the length rule.
+// The header names the algorithms, so a later format can change them and still read this one.
+//
 // Layout: "SWDATA1\n", one line of JSON header (format, key derivation and its salt, file id),
 // then ChaChaPoly's sealed box (nonce + ciphertext + tag) of the LZFSE-compressed JSON. The
 // header is authenticated with the data, so it can't be changed unnoticed.
@@ -29,6 +37,7 @@ public struct DataFileHeader: Codable, Hashable, Sendable {
     /// Stays the same for the life of the file: devices remember their key under it.
     public var fileID: UUID
     public var kdf = "PBKDF2-SHA256"
+    public var cipher = EncryptedDataFile.cipherName
     public var iterations: Int
     public var salt: Data
     public init(fileID: UUID = UUID(), iterations: Int = EncryptedDataFile.defaultIterations, salt: Data = EncryptedDataFile.randomSalt()) {
@@ -42,6 +51,10 @@ public enum EncryptedDataFile {
     static let magic = Data("SWDATA1\n".utf8)
     /// OWASP's 2023 advice for PBKDF2-HMAC-SHA256; about half a second on a phone, once per device.
     public static let defaultIterations = 600_000
+    public static let kdfName = "PBKDF2-SHA256"
+    /// 256-bit key: 128 bits left against Grover's search.
+    public static let cipherName = "ChaCha20-Poly1305-256"
+    public static let keyBits = 256
 
     public static func randomSalt() -> Data {
         Data(SymmetricKey(size: .bits256).withUnsafeBytes { Array($0) })
@@ -50,7 +63,7 @@ public enum EncryptedDataFile {
     /// The key from the passphrase (slow on purpose: remember it in the Keychain, not the passphrase).
     public static func key(passphrase: String, header: DataFileHeader) -> SymmetricKey {
         let pw = Array(passphrase.precomposedStringWithCanonicalMapping.utf8)
-        var out = [UInt8](repeating: 0, count: 32)
+        var out = [UInt8](repeating: 0, count: keyBits / 8)
         let status = header.salt.withUnsafeBytes { salt in
             pw.withUnsafeBufferPointer { p in
                 p.baseAddress!.withMemoryRebound(to: Int8.self, capacity: pw.count) { pp in
@@ -79,7 +92,8 @@ public enum EncryptedDataFile {
 
     public static func open(_ file: Data, key: SymmetricKey) throws -> Data {
         let (header, headerLine, body) = try split(file)
-        guard header.format == 1 else { throw DataFileError.unsupportedVersion(header.format) }
+        guard header.format == 1, header.kdf == kdfName, header.cipher == cipherName, header.iterations >= 100_000,
+              header.salt.count >= 16 else { throw DataFileError.unsupportedVersion(header.format) }
         let box: ChaChaPoly.SealedBox
         do { box = try ChaChaPoly.SealedBox(combined: body) } catch { throw DataFileError.damaged }
         let packed: Data

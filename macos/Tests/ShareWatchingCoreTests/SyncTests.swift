@@ -81,7 +81,7 @@ private func json(_ s: String) -> JSONValue { try! JSONDecoder().decode(JSONValu
 }
 
 @Suite struct EncryptedDataFileTests {
-    let header = DataFileHeader(iterations: 1_000)
+    let header = DataFileHeader(iterations: 100_000)
 
     @Test func roundTripAndWrongPassphrase() throws {
         let plain = Data(#"{"hello":"world"}"#.utf8)
@@ -102,10 +102,26 @@ private func json(_ s: String) -> JSONValue { try! JSONDecoder().decode(JSONValu
         #expect(throws: DataFileError.notADataFile) { try EncryptedDataFile.open(Data("{}".utf8), key: key) }
     }
 
+    @Test func onlyQuantumSafeSymmetricChoices() throws {
+        // 256-bit keys and salt, named in the header; nothing weaker is opened.
+        #expect(EncryptedDataFile.key(passphrase: "p", header: header).bitCount == 256)
+        #expect(header.salt.count == 32)
+        let key = EncryptedDataFile.key(passphrase: "p", header: header)
+        let file = try EncryptedDataFile.seal(Data("x".utf8), header: header, key: key)
+        let h = try EncryptedDataFile.header(of: file)
+        #expect(h.cipher == "ChaCha20-Poly1305-256" && h.kdf == "PBKDF2-SHA256")
+        for weaker in [{ (h: inout DataFileHeader) in h.cipher = "AES-128-GCM" }, { $0.iterations = 1_000 }, { $0.salt = Data([1, 2, 3]) }] {
+            var w = header
+            weaker(&w)
+            let f = try EncryptedDataFile.seal(Data("x".utf8), header: w, key: key)
+            #expect(throws: DataFileError.self) { try EncryptedDataFile.open(f, key: key) }
+        }
+    }
+
     @Test func keyIsDeterministicPerSalt() {
         let a = EncryptedDataFile.key(passphrase: "p", header: header)
         let b = EncryptedDataFile.key(passphrase: "p", header: header)
-        let c = EncryptedDataFile.key(passphrase: "p", header: DataFileHeader(iterations: 1_000))
+        let c = EncryptedDataFile.key(passphrase: "p", header: DataFileHeader(iterations: 100_000))
         #expect(a == b)
         #expect(a != c)
     }
