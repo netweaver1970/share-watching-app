@@ -138,6 +138,8 @@ public struct AppData: Codable, Sendable {
     /// Instruments whose prices come from another source than the one they were added with
     /// (e.g. Saxo for a fund added from EODHD), by Instrument.id.
     public var priceRoutes: [String: PriceRoute] = [:]
+    /// Full sync: the API keys go into the encrypted data file too (a setting for every device).
+    public var syncSecrets = false
 
     public static var initial: AppData {
         let demo = ProviderConfiguration(id: "demo", kind: ProviderRegistry.demo, name: "Demo (synthetic)")
@@ -230,6 +232,7 @@ extension AppData {
         fundAllocations = (try? c.decodeIfPresent([String: Lossy<FundAllocation>].self, forKey: .fundAllocations))?.compactMapValues(\.value) ?? [:]
         fundHoldings = (try? c.decodeIfPresent([String: Lossy<FundHoldings>].self, forKey: .fundHoldings))?.compactMapValues(\.value) ?? [:]
         journal = (try? c.decodeIfPresent([Lossy<JournalEntry>].self, forKey: .journal))?.compactMap(\.value) ?? []
+        syncSecrets = (try? c.decodeIfPresent(Bool.self, forKey: .syncSecrets)) ?? false
     }
 
     /// The chart setup a symbol is shown with: its own, or the general one.

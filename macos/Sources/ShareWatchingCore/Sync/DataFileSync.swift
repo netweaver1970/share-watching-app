@@ -42,12 +42,35 @@ public struct DataFileSyncState: Codable, Sendable, Equatable {
     public init() {}
 }
 
+/// An API key as synced: its value (nil once removed, so the removal reaches other devices too)
+/// and when it was last changed. The newest wins.
+/// Times are kept as plain seconds (to the fraction): to the second only, two changes in the
+/// same second could make the older one win.
+public struct SyncedSecret: Codable, Equatable, Sendable {
+    public var value: String?
+    public var modified: Date
+    public init(value: String?, modified: Date) {
+        self.value = value
+        self.modified = modified
+    }
+
+    /// Per key, the newer of the two. On a tie the file's, so two devices settle on one value
+    /// (keys saved before full sync existed have no time and tie).
+    public static func merge(local: [String: SyncedSecret], remote: [String: SyncedSecret]) -> [String: SyncedSecret] {
+        var out = remote
+        for (k, l) in local where out[k].map({ l.modified > $0.modified }) ?? true { out[k] = l }
+        return out
+    }
+}
+
 public struct SyncOutcome: Sendable {
     /// The data to use from now on, when it differs from this device's (other devices' changes).
     public var data: Data?
     public var wroteFile: Bool
     /// Places changed on two devices differently; this device's version was kept.
     public var conflicts: [String]
+    /// The API keys in the file, when they are synced (nil: they are not).
+    public var secrets: [String: SyncedSecret]? = nil
 }
 
 public final class DataFileSync: @unchecked Sendable {
@@ -123,15 +146,21 @@ public final class DataFileSync: @unchecked Sendable {
     }
 
     /// One round: read the file, merge, write what changed. Retries when another device wrote
-    /// in between.
-    public func sync(local: Data) async throws -> SyncOutcome {
+    /// in between. `secrets`: this device's API keys, sent only when the data says to sync them
+    /// (`syncSecrets`, a setting that syncs like any other, so one switch covers every device).
+    public func sync(local: Data, secrets: [String: SyncedSecret] = [:]) async throws -> SyncOutcome {
         for _ in 0..<3 {
-            do { return try await syncOnce(local: local) } catch DataFileSyncError.changedMeanwhile { continue }
+            do { return try await syncOnce(local: local, secrets: secrets) } catch DataFileSyncError.changedMeanwhile { continue }
         }
         throw DataFileSyncError.changedMeanwhile
     }
 
-    func syncOnce(local: Data) async throws -> SyncOutcome {
+    /// The key the API keys are kept under in the file (never in data.json or the merge base).
+    public static let secretsKey = "_secrets"
+    /// The setting in the data that switches it on.
+    public static let secretsFlag = "syncSecrets"
+
+    func syncOnce(local: Data, secrets localSecrets: [String: SyncedSecret]) async throws -> SyncOutcome {
         var s = state
         let base = try? Data(contentsOf: baseURL)
         guard let file = try await transport.read() else {
@@ -145,31 +174,64 @@ public final class DataFileSync: @unchecked Sendable {
             s.lastVersion = nil
         }
 
+        let localValue = try JSONDecoder().decode(JSONValue.self, from: local)
+        let localPlain = Self.strip(localValue).plain
         let remoteChanged = file.version == nil || file.version != s.lastVersion || base == nil
-        let remote: Data? = remoteChanged ? try EncryptedDataFile.open(file.data, key: key) : nil
-        let localChanged = base.map { !Self.same($0, local) } ?? true
+        // With API keys synced, the file is always read: theirs may be newer than ours.
+        let wantSecrets = remoteChanged || Self.flag(localPlain)
+        let remoteValue: JSONValue? = wantSecrets ? try JSONDecoder().decode(JSONValue.self, from: EncryptedDataFile.open(file.data, key: key)) : nil
+        let remote = remoteValue.map(Self.strip)
 
-        var result = local
+        var resultPlain = localPlain
         var conflicts: [String] = []
-        if let remote {
-            let m = try SyncMerge.merge(base: base, local: local, remote: remote)
-            result = m.data
-            conflicts = m.conflicts
+        if let remote, remoteChanged {
+            let r = SyncMerge.merge(base: try base.map { try JSONDecoder().decode(JSONValue.self, from: $0) }, local: localPlain, remote: remote.plain)
+            resultPlain = r.merged
+            conflicts = r.conflicts
+        } else if let remote {
+            resultPlain = SyncMerge.merge(base: remote.plain, local: localPlain, remote: remote.plain).merged
+        }
+        // The keys: when the (merged) setting is on, the newest of each, else none in the file.
+        let secretsOn = Self.flag(resultPlain)
+        let resultSecrets: [String: SyncedSecret]? = secretsOn ? SyncedSecret.merge(local: localSecrets, remote: remote?.secrets ?? [:]) : nil
+
+        var resultFull = resultPlain
+        if let resultSecrets, case .object(var o) = resultFull {
+            o[Self.secretsKey] = try JSONDecoder().decode(JSONValue.self, from: Self.encoder.encode(resultSecrets))
+            resultFull = .object(o)
         }
         var wrote = false
         var version = file.version
-        let fileNeedsWrite = localChanged || (remote.map { !Self.same($0, result) } ?? false)
+        let localChanged = try base.map { try JSONDecoder().decode(JSONValue.self, from: $0) != localPlain } ?? true
+        let fileNeedsWrite = remoteValue.map { $0 != resultFull } ?? localChanged
         if fileNeedsWrite {
-            version = try await transport.write(try EncryptedDataFile.seal(result, header: header, key: key), expecting: file.version)
+            let data = try Self.encoder.encode(resultFull)
+            version = try await transport.write(try EncryptedDataFile.seal(data, header: header, key: key), expecting: file.version)
             wrote = true
         }
-        try result.write(to: baseURL, options: .atomic)
+        let plainData = try Self.encoder.encode(resultPlain)
+        try plainData.write(to: baseURL, options: .atomic)
         s.lastVersion = version
         s.lastSynced = .now
         s.lastConflicts = conflicts
         state = s
-        return SyncOutcome(data: Self.same(result, local) ? nil : result, wroteFile: wrote, conflicts: conflicts)
+        return SyncOutcome(data: resultPlain == localPlain ? nil : plainData, wroteFile: wrote, conflicts: conflicts,
+                           secrets: resultSecrets)
     }
+
+    static let encoder: JSONEncoder = {
+        let e = JSONEncoder()
+        e.outputFormatting = [.prettyPrinted, .sortedKeys]
+        return e
+    }()
+
+    static func strip(_ v: JSONValue) -> (plain: JSONValue, secrets: [String: SyncedSecret]?) {
+        guard case .object(var o) = v, let s = o.removeValue(forKey: secretsKey) else { return (v, nil) }
+        let secrets = (try? encoder.encode(s)).flatMap { try? JSONDecoder().decode([String: SyncedSecret].self, from: $0) }
+        return (.object(o), secrets)
+    }
+
+    static func flag(_ v: JSONValue) -> Bool { v[secretsFlag] == .bool(true) }
 
     /// The same data, whatever the formatting.
     static func same(_ a: Data, _ b: Data) -> Bool {

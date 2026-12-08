@@ -146,12 +146,18 @@ final class DataSyncController {
             status = .syncing
             do {
                 let sent = try JSONEncoder.app.encode(model.data)
-                let out = try await engine.sync(local: sent)
+                // Full sync: this Mac's keys go along (read only when it's switched on).
+                let keys = model.secrets as? TrackingSecretStore
+                let mine = model.data.syncSecrets ? keys?.snapshot(model.data.syncableSecretAccounts) ?? [:] : [:]
+                let out = try await engine.sync(local: sent, secrets: mine)
                 if let merged = out.data {
                     // Changes made while syncing are kept: merged again on top of what was sent.
                     let now = try JSONEncoder.app.encode(model.data)
                     let final = now == sent ? merged : try SyncMerge.merge(base: sent, local: now, remote: merged).data
                     model.data = try JSONDecoder.app.decode(AppData.self, from: final)
+                }
+                if let synced = out.secrets, let keys, keys.apply(synced, accounts: model.data.syncableSecretAccounts) {
+                    model.secretsArrived()
                 }
                 conflicts = out.conflicts
                 status = .synced(.now)

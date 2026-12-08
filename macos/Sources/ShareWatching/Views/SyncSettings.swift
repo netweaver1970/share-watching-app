@@ -84,7 +84,14 @@ struct SyncSettings: View {
                 }
             }
             Section("What is synced") {
-                Text("Everything you set up: watchlists, transactions, orders, plan, targets, alerts, journal, chart setups and drawings, banks and brokers. Not synced: API keys, broker sign-ins and passwords (they stay in each device's Keychain), price history (fetched again), and which chart windows are open.")
+                @Bindable var model = model
+                Toggle(isOn: $model.data.syncSecrets) {
+                    Text("Also sync API keys (full sync)")
+                    Text("The keys of your data providers, language models and broker connections go into the encrypted data file, so a new device works at once. The newest change to a key wins, removing one removes it everywhere. This setting syncs too: switch it off and the keys leave the file (each device keeps its own). Broker sign-ins are never synced.")
+                }
+                Text(model.data.syncSecrets
+                     ? "Everything you set up, API keys included: watchlists, transactions, orders, plan, targets, alerts, journal, chart setups and drawings, banks and brokers. Not synced: broker sign-ins and passwords (they stay in each device's Keychain), price history (fetched again), and which chart windows are open."
+                     : "Everything you set up: watchlists, transactions, orders, plan, targets, alerts, journal, chart setups and drawings, banks and brokers. Not synced: API keys, broker sign-ins and passwords (they stay in each device's Keychain), price history (fetched again), and which chart windows are open.")
                     .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                 Text("Encryption: ChaCha20-Poly1305 with a 256-bit key made from your passphrase (PBKDF2-SHA256, 600,000 rounds). Only symmetric encryption with 256-bit keys is used, which stays safe against quantum computers; there is no public-key part for them to break.")
                     .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
