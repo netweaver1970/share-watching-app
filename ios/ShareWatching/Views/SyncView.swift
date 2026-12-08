@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
-// Sync & Keys: the data file shared with the Mac, and this device's API keys (keys are never
-// synced: they stay in each device's Keychain).
+// Sync & Keys: the data file shared with the Mac (in Google Drive or OneDrive through a sign-in
+// here, or picked in Files), and this device's API keys (synced only with full sync on).
 import ShareWatchingCore
 import SwiftUI
 import UniformTypeIdentifiers
@@ -12,6 +12,10 @@ struct SyncView: View {
     @State private var ask: PassphraseAsk?
     @State private var confirmStop = false
     @State private var pickError: String?
+    /// Signed in to a cloud drive; the data file still to be found there.
+    @State private var cloudAccount: CloudAccount?
+    /// Found there; the passphrase is asked once this sheet has closed (one sheet at a time).
+    @State private var afterCloud: CloudAccount?
 
     static let fileType = UTType(importedAs: "com.sharewatching.datafile", conformingTo: .data)
 
@@ -39,8 +43,15 @@ struct SyncView: View {
                 }
             } else {
                 Section {
-                    Text("Open the encrypted data file your Mac keeps in a synced folder (Google Drive, OneDrive, Proton Drive, iCloud Drive or Dropbox). Create it on the Mac first, under Settings › Sync. The sync app must be installed here too, so its folder shows in Files.")
+                    Text("Open the encrypted data file your Mac keeps in Google Drive or OneDrive by signing in here: no other app needed. Create the file on the Mac first, under Settings › Sync.")
                         .font(.callout).foregroundStyle(.secondary)
+                    CloudSignInButtons { cloudAccount = $0 }
+                } header: {
+                    Text("Data file")
+                }
+                Section {
+                    Text("Or pick it in the Files app, from any service that shows there (iCloud Drive, Proton Drive, Dropbox, or Google Drive and OneDrive through their apps).")
+                        .font(.caption).foregroundStyle(.secondary)
                     Button { picking = true } label: { Label("Open Data File…", systemImage: "doc.badge.plus") }
                         .fileImporter(isPresented: $picking, allowedContentTypes: [Self.fileType, .data]) { result in
                             switch result {
@@ -51,8 +62,6 @@ struct SyncView: View {
                             }
                         }
                     if let pickError { Text(pickError).font(.caption).foregroundStyle(.red) }
-                } header: {
-                    Text("Data file")
                 }
             }
             KeysSection()
@@ -73,6 +82,11 @@ struct SyncView: View {
         }
         .navigationTitle("Sync & Keys")
         .sheet(item: $ask) { PassphraseSheet(ask: $0) }
+        .sheet(item: $cloudAccount, onDismiss: {
+            if let a = afterCloud { afterCloud = nil; ask = .open(.cloud(a)) }
+        }) { a in
+            CloudFileSheet(account: a) { afterCloud = $0 }
+        }
         .confirmationDialog("Stop syncing on this device?", isPresented: $confirmStop, titleVisibility: .visible) {
             Button("Stop Syncing", role: .destructive) { sync.stop() }
         } message: {

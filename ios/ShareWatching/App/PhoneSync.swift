@@ -13,12 +13,26 @@ import ShareWatchingCore
 enum SyncLocation: Codable, Equatable, Sendable {
     /// A file picked in the Files app; the bookmark gets access to it again after a relaunch.
     case file(bookmark: Data, name: String)
+    /// In Google Drive or OneDrive, through the account signed in here (no Files app needed).
+    case cloud(CloudAccount)
 
     var label: String {
         switch self {
         case .file(_, let name): name
+        case .cloud(let a): a.label
         }
     }
+}
+
+/// Where cloud sign-ins keep their refresh tokens: this device's Keychain.
+let cloudKeychain = KeychainStore(service: CloudTokens.keychainService)
+
+/// A cloud account this build has no registration for (no client ID): every call says so.
+struct UnconfiguredCloud: DataFileTransport {
+    let account: CloudAccount
+    var label: String { account.label }
+    func read() async throws -> (data: Data, version: String?)? { throw CloudError.notConfigured(account.provider) }
+    func write(_ data: Data, expecting: String?) async throws -> String? { throw CloudError.notConfigured(account.provider) }
 }
 
 /// A picked file, read and written through the bookmark with security-scoped access around each
@@ -80,6 +94,8 @@ final class PhoneSync {
     nonisolated static func transport(for location: SyncLocation) -> any DataFileTransport {
         switch location {
         case .file(let bookmark, let name): PickedFileTransport(bookmark: bookmark, name: name)
+        case .cloud(let a):
+            if let client = CloudClient.configured(a.provider) { a.transport(client: client, secrets: cloudKeychain) } else { UnconfiguredCloud(account: a) }
         }
     }
 
@@ -157,6 +173,8 @@ final class PhoneSync {
     /// Stops syncing on this device: its data stays, the file stays where it is.
     func stop() {
         if let id = engine?.state.fileID { DataFileKeyStore().forget(id) }
+        // Signed out of the cloud account too: its refresh token leaves the Keychain.
+        if case .cloud(let a) = location { cloudKeychain.set(nil, account: a.secretAccount) }
         try? FileManager.default.removeItem(at: folder.appendingPathComponent("sync-state.json"))
         try? FileManager.default.removeItem(at: baseFile)
         use(nil)
