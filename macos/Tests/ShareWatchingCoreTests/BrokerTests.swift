@@ -315,3 +315,14 @@ final class PriceBox: @unchecked Sendable {
         #expect(secrets.get(account: "broker.sx.session.live") == nil)
     }
 }
+
+@Suite struct SaxoRedirectTests {
+    @Test func onlyAnHTTPLocalhostRedirectIsKept() {
+        #expect(SaxoBroker.redirect(nil).absoluteString == "http://localhost/sharewatching")
+        #expect(SaxoBroker.redirect("").absoluteString == "http://localhost/sharewatching")
+        #expect(SaxoBroker.redirect("https://www.example.com").absoluteString == "http://localhost/sharewatching")
+        #expect(SaxoBroker.redirect("https://localhost/x").absoluteString == "http://localhost/sharewatching")
+        #expect(SaxoBroker.redirect("http://localhost/mine").path == "/mine")
+        #expect(SaxoBroker.redirect(" http://127.0.0.1/cb ").path == "/cb")
+    }
+}

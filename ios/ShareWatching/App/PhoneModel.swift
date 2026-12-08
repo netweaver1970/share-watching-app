@@ -28,6 +28,8 @@ final class PhoneModel {
     let folder: URL
     @ObservationIgnored private(set) var sync: PhoneSync!
     @ObservationIgnored private var providers: [String: any MarketDataProvider] = [:]
+    @ObservationIgnored private var saxoBrokers: [String: SaxoBroker] = [:]
+    @ObservationIgnored private var saxoConfigs: [String: BrokerConfiguration] = [:]
     @ObservationIgnored private var saveTask: Task<Void, Never>?
     /// Set while data from the sync is applied: saved, but not synced straight back.
     @ObservationIgnored private var applyingSync = false
@@ -89,7 +91,12 @@ final class PhoneModel {
         if let p = providers[configID] { return p }
         guard let c = config(configID) else { throw ProviderError.notConfigured("provider \(configID) was removed") }
         if c.kind == ProviderRegistry.saxoPrices {
-            throw ProviderError.unsupported("Saxo prices need a broker sign-in, which is on the Mac only for now")
+            guard let b = saxoBroker(for: c) else {
+                throw ProviderError.unsupported("there is no Saxo connection; add one on the Mac under Settings → Brokers")
+            }
+            let p = SaxoPriceProvider(id: c.id, name: c.name, broker: b)
+            providers[configID] = p
+            return p
         }
         if c.kind == ProviderRegistry.command {
             throw ProviderError.unsupported("“\(c.name)” runs a program on the Mac; it can't run on iPhone or iPad")
@@ -99,6 +106,33 @@ final class PhoneModel {
         let p = try ProviderRegistry.shared.make(cfg, secrets: secrets)
         providers[configID] = p
         return p
+    }
+
+    // MARK: Saxo sign-in (prices only)
+
+    /// The Saxo connection behind a "Saxo Bank (prices)" provider, with this device's own session.
+    /// The iPhone signs in by itself: Saxo replaces the refresh token on each use, so the Mac's
+    /// session can't be shared (it isn't synced, even with full sync). Prices only: no orders here.
+    func saxoBroker(for c: ProviderConfiguration) -> SaxoBroker? {
+        guard let conn = data.saxoPriceConnection(c) else { return nil }
+        if let b = saxoBrokers[conn.id], saxoConfigs[conn.id] == conn { return b }
+        guard let b = try? BrokerRegistry.shared.make(conn, context: BrokerContext(secrets: secrets)) as? SaxoBroker else { return nil }
+        saxoBrokers[conn.id] = b
+        saxoConfigs[conn.id] = conn
+        return b
+    }
+
+    /// Signed in or out on this device: the providers are made again and prices asked.
+    func saxoSessionChanged() {
+        secretsRevision += 1
+        providers = providers.filter { config($0.key)?.kind != ProviderRegistry.saxoPrices }
+        quoteErrors = [:]
+        Task { await refreshQuotes() }
+    }
+
+    func saxoSignOut(_ c: ProviderConfiguration) async {
+        await saxoBroker(for: c)?.signOut()
+        saxoSessionChanged()
     }
 
     /// The secret fields (API keys) of a provider: kept in this device's Keychain, and synced only
@@ -203,6 +237,13 @@ final class PhoneModel {
 
     static func explain(_ e: Error, _ c: ProviderConfiguration?) -> String {
         let name = c?.name ?? "The data provider"
+        if c?.kind == ProviderRegistry.saxoPrices {
+            let signIn: Bool = switch (e as? ProviderError, e as? BrokerError) {
+            case (.notConfigured?, _), (_, .notSignedIn?): true
+            default: false
+            }
+            if signIn { return "\(name): sign in to Saxo on this device under Sync & Keys (the Mac's sign-in can't be shared)." }
+        }
         if case .notConfigured? = e as? ProviderError {
             return "\(name): no API key on this device. Add it under Sync & Keys, or turn on full sync there to bring the Mac's keys."
         }

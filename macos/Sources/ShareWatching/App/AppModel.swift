@@ -373,11 +373,7 @@ final class AppModel {
 
     /// The Saxo connection a Saxo price source reads through: the chosen one, else the first
     /// SIM connection (it can't trade real money), else the first.
-    func saxoPriceConnection(_ c: ProviderConfiguration) -> BrokerConfiguration? {
-        let saxo = data.brokers.filter { $0.kind == BrokerRegistry.saxo }
-        if let id = c.values["connection"], let b = saxo.first(where: { $0.id == id }) { return b }
-        return saxo.first { $0.values["environment"] != "live" } ?? saxo.first
-    }
+    func saxoPriceConnection(_ c: ProviderConfiguration) -> BrokerConfiguration? { data.saxoPriceConnection(c) }
 
     /// Daily bars over the longest history the provider gives (for context, comparison, backtests).
     func dailyBars(_ inst: Instrument) async throws -> [Bar] {

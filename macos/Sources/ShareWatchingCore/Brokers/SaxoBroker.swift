@@ -116,10 +116,19 @@ public actor SaxoBroker: BrowserSignIn {
         live = settings["environment"] == "live"
         appKey = settings["appKey"]
         developerToken = settings["token"]
-        redirectTemplate = settings["redirect"].flatMap(URL.init(string:)) ?? URL(string: "http://localhost/sharewatching")!
+        redirectTemplate = Self.redirect(settings["redirect"])
         // SIM and LIVE sessions are kept apart: a token of one never goes to the other.
         sessionAccount = config.secretAccount(live ? "session.live" : "session")
         self.context = context
+    }
+
+    /// The redirect the sign-in uses: the typed one when it is http on localhost (the only kind the
+    /// app can catch), else the standard one. Only its path counts; the app picks the port.
+    static func redirect(_ typed: String?) -> URL {
+        let standard = URL(string: "http://localhost/sharewatching")!
+        guard let t = typed?.trimmingCharacters(in: .whitespaces), let u = URL(string: t),
+              u.scheme?.lowercased() == "http", ["localhost", "127.0.0.1"].contains(u.host()?.lowercased() ?? "") else { return standard }
+        return u
     }
 
     public static var kind: BrokerKind {

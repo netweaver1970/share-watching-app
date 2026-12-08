@@ -308,3 +308,13 @@ public actor SaxoPriceProvider: MarketDataProvider {
         return f.date(from: s) ?? isoTime.date(from: s)
     }
 }
+
+extension AppData {
+    /// The Saxo connection a "Saxo Bank (prices)" provider uses: the one it names, else a SIM one,
+    /// else any.
+    public func saxoPriceConnection(_ c: ProviderConfiguration) -> BrokerConfiguration? {
+        let saxo = brokers.filter { $0.kind == BrokerRegistry.saxo }
+        if let id = c.values["connection"], let b = saxo.first(where: { $0.id == id }) { return b }
+        return saxo.first { $0.values["environment"] != "live" } ?? saxo.first
+    }
+}

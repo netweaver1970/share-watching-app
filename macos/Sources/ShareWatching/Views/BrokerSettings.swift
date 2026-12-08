@@ -160,9 +160,9 @@ struct BrokerEditor: View {
     /// The redirect the app sends, without its port (the port is picked when signing in).
     var redirectShown: String? {
         guard kind?.fields.contains(where: { $0.key == "redirect" }) == true else { return nil }
-        let typed = URL(string: config.values["redirect"] ?? "")
-        let path = typed?.path.isEmpty == false ? typed!.path : (URL(string: kind?.fields.first { $0.key == "redirect" }?.placeholder ?? "")?.path ?? "/")
-        return "http://localhost" + path
+        // What the sign-in really sends: the broker's redirect path on localhost.
+        guard let b = (try? model.broker(config.id)) as? any BrowserSignIn else { return nil }
+        return "http://localhost" + (b.redirectTemplate.path.isEmpty ? "/" : b.redirectTemplate.path)
     }
 
     /// The app catches the sign-in on this Mac over plain http: an https redirect can never match.
@@ -170,7 +170,7 @@ struct BrokerEditor: View {
         guard let r = redirectShown, let typed = config.values["redirect"], !typed.isEmpty else { return nil }
         let u = URL(string: typed)
         guard u?.scheme?.lowercased() != "http" || (u?.host() ?? "").lowercased() != "localhost" else { return nil }
-        return "The app catches the sign-in on this Mac over plain http, so it sends \(r). Use that here and in the app registration on the broker's developer site; https cannot work."
+        return "This address can't be used: the app catches the sign-in on this Mac over plain http, so it sends \(r) instead. The app registration on the broker's developer site must list that; you can clear this field."
     }
 
     var signInSection: some View {

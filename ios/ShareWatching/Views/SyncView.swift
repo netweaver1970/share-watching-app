@@ -192,7 +192,9 @@ struct KeysSection: View {
             if used.isEmpty { Text("No data provider in use yet.").foregroundStyle(.secondary) }
             ForEach(used) { c in
                 let fields = model.secretFields(c)
-                if c.kind == ProviderRegistry.saxoPrices || c.kind == ProviderRegistry.command {
+                if c.kind == ProviderRegistry.saxoPrices {
+                    SaxoRow(config: c)
+                } else if c.kind == ProviderRegistry.command {
                     LabeledContent(c.name) { Text("Mac only").foregroundStyle(.secondary) }
                 } else if fields.isEmpty {
                     LabeledContent(c.name) { Text("No key needed").foregroundStyle(.secondary) }
