@@ -137,6 +137,50 @@ public struct EntryCheck: Hashable, Sendable {
         return Line(.neutral, title, "Average \(money(ma)) \(currency). It shows the trend, not the value: prices can stay above or below it for a long time.")
     }
 
+    /// How far the price is below its highest close in the history, next to the declines before.
+    public static func decline(_ p: Double, bars: [Bar], currency: String) -> Line? {
+        let b = bars.filter { $0.close > 0 }
+        guard b.count >= 60, let top = b.max(by: { $0.close < $1.close }) else { return nil }
+        let below = (1 - p / max(top.close, p)) * 100
+        let past = ContextAnalysis.drawdowns(b, threshold: 10).filter { $0.recoveryDate != nil }
+        let y = (b.last!.time.timeIntervalSince(b.first!.time) / (365.25 * 86_400)).rounded()
+        let years = y <= 1 ? "first year of prices" : "\(Int(y)) years of history"
+
+        let history = past.isEmpty ? "No recovered decline of 10% or more in its \(years)."
+            : "In its \(years): \(past.count) recovered decline\(past.count == 1 ? "" : "s") of 10% or more, the deepest \(plain(abs(past.map(\.depth).min()!)))%."
+        if below < 1 {
+            return Line(.neutral, "At its highest close", history)
+        }
+        return Line(.neutral, "\(plain(below))% below its highest close",
+                    "Highest close \(money(top.close)) \(currency) on \(top.time.formatted(date: .abbreviated, time: .omitted)). " + history)
+    }
+
+    /// What the order does to the mix: the fund's share of what you hold before and after, next to its target.
+    /// - Parameters:
+    ///   - values: what each holding is worth now (base currency), by id.
+    ///   - amount: the order in the base currency (negative for a sale).
+    ///   - target: the fund's target share in percent, if one is set.
+    public static func allocation(id: String, symbol: String, values: [String: Double], amount: Double, target: Double?) -> Line? {
+        let total = values.values.reduce(0, +)
+        let before = values[id] ?? 0
+        let after = max(0, before + amount)
+        let totalAfter = max(0, total + amount)
+        guard totalAfter > 0, amount != 0 else { return nil }
+        let wb = total > 0 ? before / total * 100 : 0, wa = after / totalAfter * 100
+        var detail = "\(symbol) would be \(plain(wa))% of your holdings, from \(plain(wb))%."
+        var tone = Tone.neutral
+        if let t = target {
+            let gapBefore = abs(wb - t), gapAfter = abs(wa - t)
+            detail += " Target \(plain(t))%: "
+            if gapAfter + 0.5 < gapBefore { detail += "closer to it."; tone = .good }
+            else if gapAfter > gapBefore + 0.5 { detail += "further from it."; tone = gapAfter > 5 ? .caution : .neutral }
+            else { detail += "about as close as before." }
+        } else {
+            detail += " It has no target in your mix (Rebalance)."
+        }
+        return Line(tone, "Your mix: \(plain(wb))% → \(plain(wa))%", detail)
+    }
+
     // MARK: helpers
 
     /// A fund with US or world shares, from its name: priced best while New York is open.

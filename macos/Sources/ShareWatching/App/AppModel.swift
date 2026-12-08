@@ -17,6 +17,7 @@ enum SidebarItem: Hashable {
     case advisor
     case triggers
     case trade
+    case journal
 }
 
 /// What the order ticket should open with (from a watch row's menu or a chart).
@@ -707,6 +708,12 @@ final class AppModel {
     }
 
     /// Instruments worth offering in pickers: watchlists and portfolio, without duplicates.
+    /// The instrument whose chart is open, if any.
+    var currentInstrument: Instrument? {
+        if case .instrument(let id) = selection { return instrument(id) }
+        return nil
+    }
+
     var knownInstruments: [Instrument] {
         var seen = Set<String>(), out: [Instrument] = []
         for i in allItems.map(\.instrument) + data.transactions.map(\.instrument) where !i.isCash && seen.insert(i.id).inserted { out.append(i) }

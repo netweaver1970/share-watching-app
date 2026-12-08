@@ -34,6 +34,10 @@ struct TradeView: View {
     @State private var error: String?
     @State private var selectedOrder: UUID?
     @State private var entryBars: (id: String, bars: [Bar])?
+    /// The journal entry written with the order.
+    @State private var why = ""
+    @State private var changeMind = ""
+    @State private var reviewMonths: Int? = 3
 
     var config: BrokerConfiguration? { brokerID.flatMap(model.brokerConfig) }
     var broker: (any Broker)? { brokerID.flatMap { try? model.broker($0) } }
@@ -232,6 +236,22 @@ struct TradeView: View {
                     GridRow(alignment: .top) {
                         Text("Entry check")
                         entryCheck(i, c)
+                    }
+                    GridRow(alignment: .top) {
+                        Text("Journal")
+                        VStack(alignment: .leading, spacing: 4) {
+                            TextField("", text: $why, prompt: Text("Why: the reason, in your own words (optional)"), axis: .vertical)
+                                .lineLimit(1...4).frame(maxWidth: 520)
+                            TextField("", text: $changeMind, prompt: Text("What would make you change your mind"), axis: .vertical)
+                                .lineLimit(1...3).frame(maxWidth: 520)
+                            Picker("Look back in", selection: $reviewMonths) {
+                                Text("Don't ask").tag(Int?.none)
+                                ForEach(JournalEntry.reviewMonths, id: \.self) { Text("\($0) month\($0 == 1 ? "" : "s")").tag(Int?.some($0)) }
+                            }
+                            .fixedSize()
+                            Text("Kept in the Journal with the order and the price, so you can look back later.")
+                                .font(.caption).foregroundStyle(.secondary)
+                        }
                     }
                 }
             }
@@ -460,6 +480,15 @@ struct TradeView: View {
             saveISIN()
             let o = try await model.place(r, via: c)
             selectedOrder = o.id
+            let reason = why.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !reason.isEmpty {
+                model.data.journal.insert(JournalEntry(kind: r.side == .buy ? .buy : .sell, instrument: r.instrument,
+                                                       price: r.limitPrice ?? price, why: reason,
+                                                       changeMind: changeMind.trimmingCharacters(in: .whitespacesAndNewlines),
+                                                       reviewDate: JournalEntry.reviewDate(months: reviewMonths), orderID: o.id), at: 0)
+                why = ""
+                changeMind = ""
+            }
             check = nil
             quantity = 0
         } catch {

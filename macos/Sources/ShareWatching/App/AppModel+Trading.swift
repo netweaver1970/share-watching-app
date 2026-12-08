@@ -197,8 +197,27 @@ extension AppModel {
         }
         let q = quotes[inst.id]
         // Where the price stands is about the market price, not your limit.
-        return EntryCheck.make(inst, price: q?.price ?? price, previousClose: q?.previousClose, bars: bars, now: now,
-                               spreadPercent: data.costInfo(for: inst).spreadPercent, feesPercent: fees, liveSpread: q?.spreadPercent)
+        var check = EntryCheck.make(inst, price: q?.price ?? price, previousClose: q?.previousClose, bars: bars, now: now,
+                                    spreadPercent: data.costInfo(for: inst).spreadPercent, feesPercent: fees, liveSpread: q?.spreadPercent)
+        if let p = q?.price ?? price ?? bars.last?.close, let l = EntryCheck.decline(p, bars: bars, currency: inst.currency) {
+            check.lines.append(l)
+        }
+        // What the order does to your mix (in the base currency).
+        if let p = price, quantity > 0 {
+            let amount = quantity * p * (fxFactor(inst.currency) ?? 1) * (side == .buy ? 1 : -1)
+            let targets = effectiveTargets
+            if let l = EntryCheck.allocation(id: inst.id, symbol: inst.symbol, values: holdingValues(), amount: amount,
+                                             target: targets.isEmpty ? nil : targets[inst.id] ?? 0) {
+                check.lines.append(l)
+            }
+        }
+        // What you wrote last time about it.
+        if let e = data.journal.first(where: { $0.instrumentID == inst.id && !$0.why.isEmpty }) {
+            var d = "\u{201C}\(e.why)\u{201D}"
+            if !e.changeMind.isEmpty { d += " Would change your mind: \u{201C}\(e.changeMind)\u{201D}" }
+            check.lines.append(EntryCheck.Line(.neutral, "Your journal, \(e.date.formatted(date: .abbreviated, time: .omitted)) (\(e.kind.rawValue.lowercased()))", d))
+        }
+        return check
     }
 
     // MARK: what can be traded
