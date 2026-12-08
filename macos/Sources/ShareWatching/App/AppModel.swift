@@ -79,14 +79,17 @@ final class AppModel {
     var budgetSynced: [String: Date] = [:]
     /// Brokers built from their configurations (rebuilt when one changes), the task that follows
     /// open orders, what the order ticket opens with, and the broker being signed in to.
-    var brokerInstances: [String: any Broker] = [:]
-    var orderTask: Task<Void, Never>?
+    /// (The broker instances, the order task and the order bookkeeping live in the shared desk.)
+    @ObservationIgnored private(set) lazy var desk = OrderDesk(host: self)
+    var brokerInstances: [String: any Broker] {
+        get { desk.brokerInstances }
+        set { desk.brokerInstances = newValue }
+    }
+    var orderTask: Task<Void, Never>? { desk.orderTask }
     var tradeIntent: TradeIntent?
     var signingIn: String?
-    /// An order on its way to a broker (one at a time), and when each open order was last asked about.
-    var placingOrder = false
-    var sendingOrder: UUID?
-    var orderAsked: [UUID: Date] = [:]
+    var placingOrder: Bool { desk.placingOrder }
+    var sendingOrder: UUID? { desk.sendingOrder }
 
     let secrets: any SecretStore
     let cache: BarCache

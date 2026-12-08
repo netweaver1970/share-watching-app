@@ -6,34 +6,19 @@ import AppKit
 import Foundation
 import ShareWatchingCore
 
-enum TradeError: LocalizedError {
-    case invalid(String)
-    var errorDescription: String? {
-        switch self { case .invalid(let m): m }
-    }
-}
-
 extension AppModel {
     // MARK: configurations
 
-    func brokerConfig(_ id: String) -> BrokerConfiguration? { data.brokers.first { $0.id == id } }
+    func brokerConfig(_ id: String) -> BrokerConfiguration? { desk.brokerConfig(id) }
 
     /// The broker the order ticket starts with.
-    var activeBroker: BrokerConfiguration? { data.activeBrokerID.flatMap(brokerConfig) ?? data.brokers.first }
+    var activeBroker: BrokerConfiguration? { desk.activeBroker }
 
-    func brokerContext() -> BrokerContext {
-        BrokerContext(secrets: secrets, price: { [weak self] inst in await self?.latestPrice(inst) })
-    }
+    func brokerContext() -> BrokerContext { desk.brokerContext() }
 
     func latestPrice(_ inst: Instrument) -> Double? { quotes[inst.id]?.price }
 
-    func broker(_ id: String) throws -> any Broker {
-        if let b = brokerInstances[id] { return b }
-        guard let c = brokerConfig(id) else { throw BrokerError.unsupported("the broker was removed") }
-        let b = try BrokerRegistry.shared.make(c, context: brokerContext())
-        brokerInstances[id] = b
-        return b
-    }
+    func broker(_ id: String) throws -> any Broker { try desk.broker(id) }
 
     func updateBroker(_ c: BrokerConfiguration) {
         if let i = data.brokers.firstIndex(where: { $0.id == c.id }) {
@@ -161,80 +146,27 @@ extension AppModel {
         return brokerConfig(id).map { secrets.exists(account: $0.secretAccount(field)) } ?? false
     }
 
-    /// The tariff the app estimates a broker's costs with.
-    func tariff(for c: BrokerConfiguration) -> BrokerTariff {
-        data.bank(c.bankID) ?? data.activeTariff
-    }
+    // Costs, checks, what can be traded and the orders themselves: the shared desk (Core).
 
-    /// The order's estimated costs: tiers in euro, so the amount is converted when it can be.
+    func tariff(for c: BrokerConfiguration) -> BrokerTariff { desk.tariff(for: c) }
+
     func estimate(_ inst: Instrument, side: OrderSide, quantity: Double, price: Double, broker c: BrokerConfiguration) -> OrderCost {
-        let native = quantity * price
-        let amount = inst.currency.isEmpty ? native : (convert(native, from: inst.currency, to: "EUR") ?? native)
-        return CostCalculator.cost(amount: amount, side: side, symbol: inst.symbol, currency: inst.currency,
-                                   tariff: tariff(for: c), info: data.costInfo(for: inst))
+        desk.estimate(inst, side: side, quantity: quantity, price: price, broker: c)
     }
 
-    /// What to look at before an order (hours, spread, fees, the price against its year).
     func entryCheck(_ inst: Instrument, side: OrderSide, quantity: Double, price: Double?, broker c: BrokerConfiguration,
                     bars: [Bar], now: Date = .now) -> EntryCheck {
-        var fees: Double?
-        if let p = price, quantity > 0 {
-            let cost = estimate(inst, side: side, quantity: quantity, price: p, broker: c)
-            let native = quantity * p
-            let amount = inst.currency.isEmpty ? native : (convert(native, from: inst.currency, to: "EUR") ?? native)
-            if amount > 0 { fees = (cost.total - cost.spread) / amount * 100 }
-        }
-        let q = quotes[inst.id]
-        // Where the price stands is about the market price, not your limit.
-        var check = EntryCheck.make(inst, price: q?.price ?? price, previousClose: q?.previousClose, bars: bars, now: now,
-                                    spreadPercent: data.costInfo(for: inst).spreadPercent, feesPercent: fees, liveSpread: q?.spreadPercent)
-        if let p = q?.price ?? price ?? bars.last?.close, let l = EntryCheck.decline(p, bars: bars, currency: inst.currency) {
-            check.lines.append(l)
-        }
-        // What the order does to your mix (in the base currency).
-        if let p = price, quantity > 0 {
-            let amount = quantity * p * (fxFactor(inst.currency) ?? 1) * (side == .buy ? 1 : -1)
-            let targets = effectiveTargets
-            if let l = EntryCheck.allocation(id: inst.id, symbol: inst.symbol, values: holdingValues(), amount: amount,
-                                             target: targets.isEmpty ? nil : targets[inst.id] ?? 0) {
-                check.lines.append(l)
-            }
-        }
-        // What you wrote last time about it.
-        if let e = data.journal.first(where: { $0.instrumentID == inst.id && !$0.why.isEmpty }) {
-            var d = "\u{201C}\(e.why)\u{201D}"
-            if !e.changeMind.isEmpty { d += " Would change your mind: \u{201C}\(e.changeMind)\u{201D}" }
-            check.lines.append(EntryCheck.Line(.neutral, "Your journal, \(e.date.formatted(date: .abbreviated, time: .omitted)) (\(e.kind.rawValue.lowercased()))", d))
-        }
-        return check
+        desk.entryCheck(inst, side: side, quantity: quantity, price: price, broker: c, bars: bars, now: now)
     }
 
-    // MARK: what can be traded
-
-    /// Units that can be sold through a broker: its practice holdings, or the Portfolio's, less
-    /// what open sell orders already set aside.
     func sellable(_ inst: Instrument, broker c: BrokerConfiguration, practice: Bool) -> Double {
-        let held = practice
-            ? OrderBook.holdings(data.brokerOrders, broker: c.id)[inst.id] ?? 0
-            : (try? positions.get())?.first { $0.id == inst.id }?.quantity ?? 0
-        return max(0, held - OrderBook.reserved(data.brokerOrders, broker: c.id, instrument: inst.id).units)
+        desk.sellable(inst, broker: c, practice: practice)
     }
 
-    /// Practice cash left, in the broker's currency (nil when a rate is missing).
-    func practiceCash(_ c: BrokerConfiguration) -> Double? {
-        let ccy = (c.values["currency"]?.isEmpty == false ? c.values["currency"]! : "EUR").uppercased()
-        var total = c.values["startingCash"].flatMap { Double($0.replacingOccurrences(of: ",", with: ".")) } ?? 10_000
-        let reserved = OrderBook.reserved(data.brokerOrders, broker: c.id).buyValue
-        for (cur, v) in OrderBook.cashFlows(data.brokerOrders, broker: c.id, account: ccy).merging(reserved.mapValues { -$0 }, uniquingKeysWith: +) {
-            guard let x = cur.isEmpty || cur.uppercased() == ccy ? v : convert(v, from: cur, to: ccy) else { return nil }
-            total += x
-        }
-        return total
-    }
+    func practiceCash(_ c: BrokerConfiguration) -> Double? { desk.practiceCash(c) }
 
     // MARK: orders
 
-    /// Checks an order before it goes out. Throws with the reason it can't.
     enum ISINSource: Equatable { case saved, name, provider(String) }
 
     /// The instrument's ISIN: the saved one, one written in its name, or the data provider's
@@ -262,176 +194,20 @@ extension AppModel {
     }
 
     func validate(_ r: OrderRequest, broker c: BrokerConfiguration, capabilities caps: BrokerCapabilities) throws {
-        guard r.quantity > 0, r.quantity.isFinite else { throw TradeError.invalid("Enter a quantity above 0.") }
-        if !caps.fractional && r.quantity != r.quantity.rounded() { throw TradeError.invalid("\(c.name) trades whole units only.") }
-        if r.type == .limit, !(r.limitPrice.map { $0 > 0 } ?? false) { throw TradeError.invalid("Enter a limit price.") }
-        if caps.needsISIN && (r.isin ?? "").isEmpty { throw TradeError.invalid("\(c.name) needs the ISIN.") }
-        if caps.needsISIN, let i = r.isin, !ISIN.isValid(i) { throw TradeError.invalid("\(i) is not a valid ISIN: check it.") }
-        if r.type == .limit && r.currencyDiffers {
-            throw TradeError.invalid("The limit is in \(r.instrument.currency), but this listing at \(c.name) trades in \(r.brokerInstrument.currency). Choose the \(r.instrument.currency) listing, or use a market order.")
-        }
-        if r.type == .market && r.duration != .day { throw TradeError.invalid("A market order is a day order.") }
-        if r.side == .sell {
-            let can = sellable(r.instrument, broker: c, practice: caps.practice)
-            if r.quantity > can + 1e-9 {
-                throw TradeError.invalid("You can sell at most \(can.formatted()) \(r.instrument.symbol)" + (caps.practice ? " with practice money." : " (Portfolio, less open sell orders)."))
-            }
-        } else if caps.practice, c.kind == BrokerRegistry.practice, let cash = practiceCash(c) {
-            let price = r.limitPrice ?? latestPrice(r.instrument) ?? 0
-            let ccy = (c.values["currency"]?.isEmpty == false ? c.values["currency"]! : "EUR").uppercased()
-            let need = (convert(r.quantity * price, from: r.instrument.currency, to: ccy) ?? r.quantity * price) + (r.estimatedFees ?? 0)
-            if need > cash + 0.005 { throw TradeError.invalid("Not enough practice cash: \(Fmt.money(cash)) \(ccy) left, the order needs about \(Fmt.money(need)).") }
-        }
+        try desk.validate(r, broker: c, capabilities: caps)
     }
 
-    /// Places an order through a broker. The order is kept before it is sent, so an answer that
-    /// gets lost (a timeout) leaves an order to check, not one to send again. One at a time.
     @discardableResult
-    func place(_ r: OrderRequest, via c: BrokerConfiguration) async throws -> BrokerOrder {
-        guard !placingOrder else { throw TradeError.invalid("Another order is on its way: wait for its answer.") }
-        let b = try broker(c.id)
-        try validate(r, broker: c, capabilities: b.capabilities)
-        placingOrder = true
-        defer { placingOrder = false }
-        let o = BrokerOrder(brokerID: c.id, brokerName: c.name, practice: b.capabilities.practice, request: r, status: .unknown,
-                            message: "Sending to \(c.name)…", book: c.addToPortfolio)
-        data.brokerOrders.insert(o, at: 0)
-        sendingOrder = o.id
-        defer { sendingOrder = nil }
-        do {
-            let u = try await b.place(r, reference: o.id.uuidString)
-            if let i = data.brokerOrders.firstIndex(where: { $0.id == o.id }) { data.brokerOrders[i].message = nil }
-            apply(u, to: o.id)
-        } catch {
-            guard let i = data.brokerOrders.firstIndex(where: { $0.id == o.id }) else { throw error }
-            if BrokerError.outcomeUncertain(error) {
-                data.brokerOrders[i].message = "No clear answer from \(c.name) (\(error.localizedDescription)). The order may have reached it: the app checks; don't send it again."
-                watchOrders()
-            } else {
-                data.brokerOrders[i].status = .rejected
-                data.brokerOrders[i].message = error.localizedDescription
-            }
-            throw error
-        }
-        watchOrders()
-        return data.brokerOrders.first { $0.id == o.id } ?? o
-    }
-
-    /// Applies a broker's update to a kept order and books the fills it adds.
-    func apply(_ u: OrderUpdate, to id: UUID) {
-        guard let i = data.brokerOrders.firstIndex(where: { $0.id == id }) else { return }
-        var cur = data.brokerOrders[i]
-        let fills = OrderBook.apply(u, to: &cur, at: .now)
-        if cur != data.brokerOrders[i] { data.brokerOrders[i] = cur }
-        book(fills, order: id)
-    }
-
-    /// Books fills as Portfolio trades when the order was placed to be.
-    func book(_ fills: [OrderFill], order id: UUID) {
-        guard !fills.isEmpty, let i = data.brokerOrders.firstIndex(where: { $0.id == id }), data.brokerOrders[i].book else { return }
-        for f in fills {
-            // Practice money is held at no bank, even when it is booked.
-            let o = data.brokerOrders[i]
-            let t = OrderBook.trade(f, of: o, bank: o.practice ? nil : brokerConfig(o.brokerID)?.bankID)
-            data.transactions.append(t)
-            data.brokerOrders[i].tradeIDs.append(t.id)
-        }
-    }
-
-    /// Whether to ask a broker about an order now: every time while it is working, at most once a
-    /// minute while its state is unknown, and no more after a day of not knowing.
-    func shouldAsk(_ o: BrokerOrder, now: Date = .now) -> Bool {
-        guard o.status.isOpen, o.status != .ticket, o.id != sendingOrder else { return false }
-        guard o.status == .unknown else { return true }
-        if now.timeIntervalSince(o.updated) > 86_400 { return false }
-        return orderAsked[o.id].map { now.timeIntervalSince($0) >= 60 } ?? true
-    }
-
-    /// Asks the brokers about their open orders and books what filled.
-    func refreshOrders(force: Bool = false) async {
-        for o in data.brokerOrders where force ? (o.status.isOpen && o.status != .ticket && o.id != sendingOrder) : shouldAsk(o) {
-            guard let b = try? broker(o.brokerID), b.capabilities.placesOrders else { continue }
-            // An order placed with practice money is never asked about at the real-money side, nor the reverse.
-            guard b.capabilities.practice == o.practice else {
-                if let i = data.brokerOrders.firstIndex(where: { $0.id == o.id }) {
-                    let msg = "Placed with \(o.practice ? "practice" : "real") money: switch \(o.brokerName) back to follow it."
-                    if data.brokerOrders[i].message != msg { data.brokerOrders[i].message = msg }
-                }
-                continue
-            }
-            orderAsked[o.id] = .now
-            do {
-                let u = try await b.update(o)
-                // An answer about an order that changed meanwhile (placed, cancelled, recorded) is
-                // dropped: the next look asks again.
-                guard let now = data.brokerOrders.first(where: { $0.id == o.id }), now.status.isOpen, now.updated == o.updated,
-                      now.fills.count == o.fills.count else { continue }
-                apply(u, to: o.id)
-            } catch {
-                if let i = data.brokerOrders.firstIndex(where: { $0.id == o.id }) {
-                    data.brokerOrders[i].message = "Could not ask \(o.brokerName): \(error.localizedDescription)"
-                }
-            }
-        }
-    }
-
-    /// Open orders at brokers that report fills are followed every 10 seconds until they close.
-    func watchOrders() {
-        guard orderTask == nil else { return }
-        orderTask = Task { [weak self] in
-            while let self, self.followsOpenOrders {
-                await self.refreshOrders()
-                try? await Task.sleep(for: .seconds(10))
-            }
-            self?.orderTask = nil
-        }
-    }
-
-    var followsOpenOrders: Bool {
-        let now = Date.now
-        return data.brokerOrders.contains { o in
-            o.status.isOpen && o.status != .ticket && !(o.status == .unknown && now.timeIntervalSince(o.updated) > 86_400)
-                && (try? broker(o.brokerID))?.capabilities.placesOrders == true
-        }
-    }
-
-    /// Cancels an order. The broker answers at once (a ticket, practice) or confirms later: then the
-    /// order stays open, followed, until it says (a fill may still come first).
-    func cancelOrder(_ id: UUID) async throws {
-        guard let o = data.brokerOrders.first(where: { $0.id == id }), o.status.isOpen else { return }
-        guard let b = try? broker(o.brokerID) else {
-            // The broker was removed: only the order here can be closed.
-            if let i = data.brokerOrders.firstIndex(where: { $0.id == id }) {
-                data.brokerOrders[i].status = data.brokerOrders[i].fills.isEmpty ? .cancelled : .filled
-                data.brokerOrders[i].updated = .now
-            }
-            return
-        }
-        if let u = try await b.cancel(o) {
-            apply(u, to: id)
-        } else if let i = data.brokerOrders.firstIndex(where: { $0.id == id }) {
-            data.brokerOrders[i].message = "Cancel asked at \(o.brokerName): waiting for it to confirm."
-            orderAsked[id] = nil
-            watchOrders()
-        }
-    }
-
-    /// Records an execution you report (a ticket, or an order whose state the broker doesn't give).
-    func recordFill(_ fill: OrderFill, order id: UUID) {
-        guard let i = data.brokerOrders.firstIndex(where: { $0.id == id }) else { return }
-        var o = data.brokerOrders[i]
-        OrderBook.record(fill, in: &o)
-        if o.status == .filled { o.message = nil }
-        data.brokerOrders[i] = o
-        book([fill], order: id)
-    }
-
-    /// Takes a closed order off the list. It is kept hidden: practice cash and holdings come from
-    /// the orders, and trades it booked stay in the Portfolio.
-    func removeOrder(_ id: UUID) {
-        guard let i = data.brokerOrders.firstIndex(where: { $0.id == id }), !data.brokerOrders[i].status.isOpen else { return }
-        data.brokerOrders[i].hidden = true
-    }
+    func place(_ r: OrderRequest, via c: BrokerConfiguration) async throws -> BrokerOrder { try await desk.place(r, via: c) }
+    func apply(_ u: OrderUpdate, to id: UUID) { desk.apply(u, to: id) }
+    func book(_ fills: [OrderFill], order id: UUID) { desk.book(fills, order: id) }
+    func shouldAsk(_ o: BrokerOrder, now: Date = .now) -> Bool { desk.shouldAsk(o, now: now) }
+    func refreshOrders(force: Bool = false) async { await desk.refreshOrders(force: force) }
+    func watchOrders() { desk.watchOrders() }
+    var followsOpenOrders: Bool { desk.followsOpenOrders }
+    func cancelOrder(_ id: UUID) async throws { try await desk.cancelOrder(id) }
+    func recordFill(_ fill: OrderFill, order id: UUID) { desk.recordFill(fill, order: id) }
+    func removeOrder(_ id: UUID) { desk.removeOrder(id) }
 
     // MARK: signing in
 
@@ -549,4 +325,9 @@ extension AppModel {
         }
         return problems
     }
+}
+
+extension AppModel: OrderDeskHost {
+    func latestQuote(_ id: String) -> Quote? { quotes[id] }
+    var portfolioPositions: [Position] { (try? positions.get()) ?? [] }
 }
