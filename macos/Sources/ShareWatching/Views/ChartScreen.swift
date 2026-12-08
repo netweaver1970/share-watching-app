@@ -1299,6 +1299,7 @@ struct OHLCBlock: View {
             }
             GridRow {
                 Text(bar.volume.map { "V " + $0.formatted(.number.notation(.compactName)) } ?? (last ? "last bar" : ""))
+                    .help("Volume: how many shares changed hands in this bar")
                 cell("L", bar.low)
                 cell("C", bar.close)
             }
@@ -1310,9 +1311,9 @@ struct OHLCBlock: View {
 
     /// A letter and its value, apart from the pair before it.
     func cell(_ label: String, _ v: Double) -> some View {
-        HStack(spacing: 4) {
+        HStack(spacing: 3) {
             Text(label).fontWeight(.semibold)
-            Text(Fmt.price(v)).foregroundStyle(.primary).frame(minWidth: 56, alignment: .trailing)
+            Text(Fmt.price(v)).foregroundStyle(.primary).frame(minWidth: 56, alignment: .leading)
         }
         .padding(.leading, 14)
     }
