@@ -125,7 +125,8 @@ final class PhoneSync {
             let mine = model.hasLocalFile ? model.data.journal.filter { !known.contains($0.id) } : []
             theirs.journal = mine + theirs.journal
             // The file as it is becomes the common base: what this device adds is a change to send.
-            try plain.write(to: baseFile, options: .atomic)
+            // Without the synced keys: they live in the encrypted file only, never in a plain file.
+            try Self.withoutSecrets(plain).write(to: baseFile, options: .atomic)
             model.replaceFromSync(theirs)
         }
         use(loc)
@@ -137,6 +138,13 @@ final class PhoneSync {
         let header = try EncryptedDataFile.header(of: file.data)
         guard let key = DataFileKeyStore().key(for: header.fileID) else { throw DataFileSyncError.needsPassphrase(header) }
         return try EncryptedDataFile.open(file.data, key: key)
+    }
+
+    /// The file's plain data without the API keys full sync keeps in it.
+    nonisolated static func withoutSecrets(_ plain: Data) throws -> Data {
+        guard var o = try JSONSerialization.jsonObject(with: plain) as? [String: Any],
+              o.removeValue(forKey: DataFileSync.secretsKey) != nil else { return plain }
+        return try JSONSerialization.data(withJSONObject: o, options: [.sortedKeys])
     }
 
     /// The passphrase, when this device doesn't have the file's key (yet, or any more).
@@ -178,13 +186,19 @@ final class PhoneSync {
             status = .syncing
             do {
                 let sent = try JSONEncoder.app.encode(model.data)
-                let out = try await engine.sync(local: sent)
+                // Full sync: this device's keys go along (read only when it's switched on).
+                let keys = model.secrets as? TrackingSecretStore
+                let mine = model.data.syncSecrets ? keys?.snapshot(model.data.syncableSecretAccounts) ?? [:] : [:]
+                let out = try await engine.sync(local: sent, secrets: mine)
                 if let merged = out.data {
                     // Changes made while syncing are kept: merged again on top of what was sent.
                     let now = try JSONEncoder.app.encode(model.data)
                     let final = now == sent ? merged : try SyncMerge.merge(base: sent, local: now, remote: merged).data
                     model.replaceFromSync(try JSONDecoder.app.decode(AppData.self, from: final))
                     if now != sent { again = true }
+                }
+                if let synced = out.secrets, let keys, keys.apply(synced, accounts: model.data.syncableSecretAccounts) {
+                    model.secretsArrived()
                 }
                 conflicts = out.conflicts
                 status = .synced(.now)

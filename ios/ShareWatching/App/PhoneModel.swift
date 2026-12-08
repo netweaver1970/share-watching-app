@@ -32,14 +32,17 @@ final class PhoneModel {
     /// Set while data from the sync is applied: saved, but not synced straight back.
     @ObservationIgnored private var applyingSync = false
 
-    init(folder: URL? = nil, secrets: any SecretStore = KeychainStore(service: "com.sharewatching.ios")) {
+    init(folder: URL? = nil, secrets: (any SecretStore)? = nil) {
         let dir = folder ?? FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
             .appendingPathComponent("ShareWatching", isDirectory: true)
         try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         self.folder = dir
         store = AppDataStore(directory: dir)
         data = store.load()
-        self.secrets = secrets
+        // Keys in this device's Keychain, with their change times beside the data (times only), so
+        // full sync can tell which device changed a key last.
+        self.secrets = secrets ?? TrackingSecretStore(KeychainStore(service: "com.sharewatching.ios"),
+                                                      timesFile: dir.appendingPathComponent("secret-times.json"))
         cache = BarCache()
         fx = Self.loadFXCache()
         sync = PhoneSync(folder: dir, model: self)
@@ -98,7 +101,8 @@ final class PhoneModel {
         return p
     }
 
-    /// The secret fields (API keys) of a provider: they stay on each device and are not synced.
+    /// The secret fields (API keys) of a provider: kept in this device's Keychain, and synced only
+    /// when full sync (`AppData.syncSecrets`) is on.
     func secretFields(_ c: ProviderConfiguration) -> [ProviderField] {
         ProviderRegistry.shared.fields(for: c).filter(\.secret)
     }
@@ -113,6 +117,15 @@ final class PhoneModel {
         secretsRevision += 1
         providers[providerID] = nil
         quoteErrors[providerID] = nil
+        if data.syncSecrets { sync.syncSoon() }
+    }
+
+    /// Keys arrived through full sync: providers are made again with them.
+    func secretsArrived() {
+        secretsRevision += 1
+        providers = [:]
+        quoteErrors = [:]
+        Task { await refreshQuotes() }
     }
 
     /// Providers the watchlists and holdings get their prices from.
@@ -191,7 +204,7 @@ final class PhoneModel {
     static func explain(_ e: Error, _ c: ProviderConfiguration?) -> String {
         let name = c?.name ?? "The data provider"
         if case .notConfigured? = e as? ProviderError {
-            return "\(name): no API key on this device. Keys aren't synced; add it under Sync & Keys."
+            return "\(name): no API key on this device. Add it under Sync & Keys, or turn on full sync there to bring the Mac's keys."
         }
         return "\(name): \(e.localizedDescription)"
     }

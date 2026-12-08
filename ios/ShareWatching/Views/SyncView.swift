@@ -57,7 +57,15 @@ struct SyncView: View {
             }
             KeysSection()
             Section("What is synced") {
-                Text("Watchlists, transactions, journal, plan, targets and settings come from the data file. Writing a journal entry here sends it back. API keys and broker sign-ins aren't synced; ordering and alerts stay on the Mac for now.")
+                @Bindable var model = model
+                Toggle(isOn: $model.data.syncSecrets) {
+                    Text("Also sync API keys (full sync)")
+                    Text("The keys of your data providers, language models and broker connections go into the encrypted data file, so a new device works at once. The newest change to a key wins; removing one removes it everywhere. This setting syncs too. Broker sign-ins are never synced.")
+                }
+                .disabled(sync.location == nil)
+                Text(model.data.syncSecrets
+                     ? "Watchlists, transactions, journal, plan, targets, settings and API keys come from the data file. Writing a journal entry or adding a key here sends it back. Broker sign-ins aren't synced; ordering and alerts stay on the Mac for now."
+                     : "Watchlists, transactions, journal, plan, targets and settings come from the data file. Writing a journal entry here sends it back. API keys and broker sign-ins aren't synced; ordering and alerts stay on the Mac for now.")
                     .font(.caption).foregroundStyle(.secondary)
                 Text("The file is encrypted with ChaCha20-Poly1305 and a 256-bit key made from your passphrase; this device keeps the key in its Keychain, so you type the passphrase once.")
                     .font(.caption).foregroundStyle(.secondary)
@@ -192,7 +200,9 @@ struct KeysSection: View {
         } header: {
             Text("Data provider keys")
         } footer: {
-            Text("Keys stay on this device, in its Keychain; they are never written to the data file. Without one, prices show as unavailable.")
+            Text(model.data.syncSecrets
+                 ? "Keys are kept in this device's Keychain and, with full sync on, in the encrypted data file, so they reach your other devices. Without one, prices show as unavailable."
+                 : "Keys stay on this device, in its Keychain; they are not written to the data file unless you turn on full sync below. Without one, prices show as unavailable.")
         }
         .sheet(item: $editing) { KeySheet(ref: $0) }
     }
